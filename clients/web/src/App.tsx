@@ -12,13 +12,14 @@ import { canOfferDraw } from "./game/reducer";
 import { Board } from "./game/Board";
 import { ClockBar } from "./game/Clock";
 import { Reason, ErrorCode, type ReasonCode } from "./codec/messages";
+import type { SocketFactory } from "./net/GameSocket";
 import { DEV_POOL, DEV_TIME_CONTROL } from "./devConfig";
 
 // The dev matchmaking pool + time control for first-playable live in a shared
 // module (src/devConfig) so the real-server e2e sends the SAME values the UI
 // does — see devConfig.ts for why (the "300+0" game-creation bug).
 
-export function App(): React.JSX.Element {
+export function App({ factory }: { factory?: SocketFactory } = {}): React.JSX.Element {
   const [token, setToken] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
 
@@ -50,7 +51,7 @@ export function App(): React.JSX.Element {
     );
   }
 
-  return <GameView token={token} />;
+  return <GameView token={token} onSignInAgain={() => setToken(null)} {...(factory != null ? { factory } : {})} />;
 }
 
 // The WebSocket URL for the game server. In dev, Vite proxies /ws; a real
@@ -61,8 +62,20 @@ function gameSocketUrl(): string {
   return `${proto}//${window.location.host}/ws`;
 }
 
-function GameView({ token }: { token: string }): React.JSX.Element {
-  const { state, status, commands } = useGame({ url: gameSocketUrl(), token });
+function GameView({
+  token,
+  onSignInAgain,
+  factory,
+}: {
+  token: string;
+  onSignInAgain: () => void;
+  factory?: SocketFactory;
+}): React.JSX.Element {
+  const { state, status, commands } = useGame({
+    url: gameSocketUrl(),
+    token,
+    ...(factory != null ? { factory } : {}),
+  });
 
   const statusText =
     state.phase === "seeking"
@@ -114,10 +127,18 @@ function GameView({ token }: { token: string }): React.JSX.Element {
         <p role="alert">
           {state.error === ErrorCode.UnsupportedVersion
             ? t("error.unsupported_version")
-            : state.error === ErrorCode.ServerBusy
+            : state.error === ErrorCode.Unauthenticated
+              ? t("error.unauthenticated")
+              : state.error === ErrorCode.ServerBusy
               ? t("error.server_busy")
               : t("error.generic")}
         </p>
+      ) : null}
+      {/* The token was rejected and the socket stopped retrying (#109). */}
+      {state.error === ErrorCode.Unauthenticated ? (
+        <button type="button" onClick={onSignInAgain}>
+          {t("error.unauthenticated.action")}
+        </button>
       ) : null}
 
       {/* Pause notice (GS-9 section 7): the server has no proof, or the

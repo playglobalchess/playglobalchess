@@ -70,6 +70,8 @@ export const en = {
   "game.result.draw": "Draw.",
   "game.result.over": "Game over.",
   "error.unsupported_version": "This client is out of date — please refresh the page.",
+  "error.unauthenticated": "Your token was rejected. Sign in again with a valid token.",
+  "error.unauthenticated.action": "Enter a new token",
   "error.generic": "A connection error occurred.",
   "error.server_busy": "The server is busy. Try again in a moment.",
   // Pause notice (GS-9 section 7, WEB-F01 section 3.5).

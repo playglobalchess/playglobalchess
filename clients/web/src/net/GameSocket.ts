@@ -49,6 +49,12 @@ export interface GameSocketOptions {
   /** Reconnect backoff base ms (default 500); capped at maxBackoffMs. */
   backoffMs?: number;
   maxBackoffMs?: number;
+  /** Random source in [0,1) for reconnect jitter (default Math.random); injected
+   * by tests. */
+  random?: () => number;
+  /** A connection that stayed open at least this long (ms, default 10000) counts
+   * as healthy, so the next drop starts the backoff over. */
+  stableMs?: number;
 }
 
 export type ConnStatus = "connecting" | "connected" | "disconnected" | "closed";
@@ -80,6 +86,8 @@ export class GameSocket {
   private quietResync: string | null = null;
   private closedByUs = false;
   private attempt = 0;
+  /** When the current socket opened (Date.now), for the stable-connection reset. */
+  private openedAt = 0;
   /** True between onopen and the next (re)open/close — gates direct sends. */
   private isOpen = false;
   /** Frames requested before the socket was OPEN; flushed in order on open. A
@@ -128,6 +136,7 @@ export class GameSocket {
       // Ignore if this socket was superseded or we closed deliberately (S1/B1).
       if (sock !== this.sock || this.closedByUs) return;
       this.isOpen = true;
+      this.openedAt = Date.now();
       this.status("connected");
       // First frame MUST be AUTHENTICATE (§3.1). The server auto-pushes STATE
       // for any live game this user is seated in (reconnect resync, Option A).
@@ -146,9 +155,9 @@ export class GameSocket {
       const queued = this.outbox;
       this.outbox = [];
       for (const m of queued) this.sendMsg(m);
-      // NOTE: `attempt` (backoff) is reset on the FIRST decoded message, not
-      // here — a raw socket open that the server immediately rejects must not
-      // reset backoff into a tight reconnect loop (S3).
+      // NOTE: `attempt` (backoff) is not reset here — a raw socket open that the
+      // server immediately rejects must not reset backoff into a tight reconnect
+      // loop (S3). See the onmessage and onclose rules (#109).
     };
 
     sock.onmessage = (ev: { data: unknown }) => {
@@ -166,8 +175,10 @@ export class GameSocket {
         console.warn("GameSocket: ignoring undecodable frame", err);
         return;
       }
-      // The connection is proven usable — now reset the backoff counter (S3).
-      this.attempt = 0;
+      // Only a frame that proves a healthy session resets the backoff (S3, #109).
+      // An ERROR is what a rejecting server sends just before it closes, so it
+      // must never reset it.
+      if ("State" in msg || "Matched" in msg || "Pong" in msg) this.attempt = 0;
       // The reconnect RESYNC's answer: a STATE for that game settles it; an
       // UNKNOWN_GAME (game live elsewhere, or gone) is swallowed, not shown.
       if (this.quietResync != null) {
@@ -191,7 +202,13 @@ export class GameSocket {
       // §5: an UNSUPPORTED_VERSION error is unrecoverable — the client's protocol
       // major mismatches the server. Forward it (so the UI can show "please
       // refresh"), suppress reconnect, and close — never busy-loop re-auth (S5).
-      if ("Error" in msg && msg.Error.code === ErrorCode.UnsupportedVersion) {
+      // UNAUTHENTICATED is terminal too (#109): the token was rejected and the
+      // server closes, so retrying the same token only loads the auth path. The
+      // UI sends the user back to the token form.
+      if (
+        "Error" in msg &&
+        (msg.Error.code === ErrorCode.UnsupportedVersion || msg.Error.code === ErrorCode.Unauthenticated)
+      ) {
         this.safeDispatch(msg);
         this.closedByUs = true;
         if (this.timer != null) clearTimeout(this.timer);
@@ -209,6 +226,9 @@ export class GameSocket {
         this.status("closed");
         return;
       }
+      // A connection that lasted counts as healthy: the next drop starts over.
+      if (Date.now() - this.openedAt >= (this.opts.stableMs ?? 10_000) && this.openedAt > 0) this.attempt = 0;
+      this.openedAt = 0;
       this.status("disconnected");
       this.scheduleReconnect();
     };
@@ -230,7 +250,10 @@ export class GameSocket {
   private scheduleReconnect(): void {
     const base = this.opts.backoffMs ?? 500;
     const max = this.opts.maxBackoffMs ?? 10_000;
-    const delay = Math.min(base * 2 ** this.attempt, max);
+    // Equal jitter: half the capped delay plus a random half, so clients that
+    // dropped together do not reconnect together (#109).
+    const capped = Math.min(base * 2 ** this.attempt, max);
+    const delay = capped / 2 + ((this.opts.random ?? Math.random)() * capped) / 2;
     this.attempt += 1;
     this.timer = setTimeout(() => this.open(), delay);
   }

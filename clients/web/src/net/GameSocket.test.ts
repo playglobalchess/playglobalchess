@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { GameSocket, type SocketLike } from "./GameSocket";
 import { encodeServerFrame, decodeClientFrame } from "../codec/seam";
 import { ErrorCode, type ClientMsg, type ServerMsg } from "../codec/messages";
@@ -318,6 +318,94 @@ describe("GameSocket (fake socket, real codec)", () => {
         expect(fakes.length).toBe(1); // the pending reconnect timer was cancelled
         resolve();
       }, 80);
+    });
+  });
+
+  describe("reconnect backoff (#109)", () => {
+    function make(random: () => number = () => 1): GameSocket {
+      return new GameSocket({
+        url: "ws://test", token: "t", onServerMsg: (m) => received.push(m),
+        factory: () => { const f = new FakeSocket(); fakes.push(f); return f; },
+        backoffMs: 500, maxBackoffMs: 10_000, random,
+      });
+    }
+    /** Open the newest socket, let the server send `msg`, then drop it. */
+    function openFeedDrop(msg: ServerMsg): void {
+      const f = fakes.at(-1)!;
+      f.open();
+      f.feed(msg);
+      f.onclose?.();
+    }
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it("UNAUTHENTICATED is terminal: forwarded, no further socket is created", () => {
+      sock = make();
+      sock.connect();
+      fakes[0]!.open();
+      fakes[0]!.feed({ Error: { code: ErrorCode.Unauthenticated, msg: "authentication failed" } });
+      fakes[0]!.onclose?.();
+      vi.advanceTimersByTime(60_000);
+      expect(fakes.length).toBe(1);
+      expect((received.at(-1) as { Error: { code: number } }).Error.code).toBe(ErrorCode.Unauthenticated);
+    });
+
+    for (const code of [ErrorCode.RateLimited, ErrorCode.Internal]) {
+      it(`an ERROR frame (code ${code}) does not reset the backoff: delays double`, () => {
+        sock = make();
+        sock.connect();
+        const delays: number[] = [];
+        for (let i = 0; i < 4; i++) {
+          openFeedDrop({ Error: { code, msg: "x" } });
+          // random()=1 makes the delay the full capped value: find it by stepping.
+          let waited = 0;
+          const before = fakes.length;
+          while (fakes.length === before && waited < 20_000) { vi.advanceTimersByTime(50); waited += 50; }
+          delays.push(waited);
+        }
+        expect(delays).toEqual([500, 1000, 2000, 4000]);
+      });
+    }
+
+    it("a STATE frame resets the backoff", () => {
+      sock = make();
+      sock.connect();
+      openFeedDrop({ Error: { code: ErrorCode.Internal, msg: "x" } });
+      vi.advanceTimersByTime(500);
+      openFeedDrop({ Error: { code: ErrorCode.Internal, msg: "x" } });
+      vi.advanceTimersByTime(1000);
+      expect(fakes.length).toBe(3);
+      const f = fakes[2]!;
+      f.open();
+      f.feed({ State: { game_id: GID, state: sb(START_FEN, 0, [1000, 1000]) } });
+      f.onclose?.();
+      vi.advanceTimersByTime(499);
+      expect(fakes.length).toBe(3);
+      vi.advanceTimersByTime(1);
+      expect(fakes.length).toBe(4);
+    });
+
+    it("a connection that stayed open past stableMs resets the backoff on drop", () => {
+      sock = make();
+      sock.connect();
+      openFeedDrop({ Error: { code: ErrorCode.Internal, msg: "x" } });
+      vi.advanceTimersByTime(500);
+      fakes[1]!.open();
+      vi.advanceTimersByTime(10_000);
+      fakes[1]!.onclose?.();
+      vi.advanceTimersByTime(500);
+      expect(fakes.length).toBe(3);
+    });
+
+    it("jitter uses the injected random source: half to full of the capped delay", () => {
+      sock = make(() => 0);
+      sock.connect();
+      fakes[0]!.open();
+      fakes[0]!.onclose?.();
+      vi.advanceTimersByTime(249);
+      expect(fakes.length).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(fakes.length).toBe(2);
     });
   });
 

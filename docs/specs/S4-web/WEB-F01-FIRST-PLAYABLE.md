@@ -180,6 +180,14 @@ cannot be routed yet, G-E) is dropped rather than shown as an error, and the
 RESYNC is retried on the next reconnect. The board rebuilds from the `STATE` fold — the client never
 reconstructs truth locally.
 
+Reconnect delay is `500 ms * 2^attempt`, capped at 10 s, with equal jitter (half
+the delay plus a random half) (#109). `attempt` resets only on a frame that
+proves a healthy session (`STATE`, `MATCHED`, `PONG`) or when a connection
+stayed open at least 10 s; an `ERROR` frame never resets it. `ERROR{UNAUTHENTICATED}`
+is terminal like `UNSUPPORTED_VERSION`: the client stops reconnecting, shows
+"Your token was rejected" and an "Enter a new token" button that returns to the
+token form.
+
 ### 3.5 Accessibility & i18n
 
 Keyboard move entry (square-to-square), ARIA grid semantics on the board,
@@ -245,6 +253,7 @@ never holds a command: with no fresh proof it answers `MOVE_REJECTED{SERVER_BUSY
 |---|---|
 | MOVE_REJECTED after optimistic apply | revert to the pre-move position; show the reason (ILLEGAL/STALE_PLY/…). |
 | Socket drops mid-game | auto-reconnect + re-AUTH → STATE resync; board rebuilt from the fold. |
+| ERROR{UNAUTHENTICATED} | terminal (§3.4): no reconnect; show "token rejected" and a way back to the token form. |
 | ERROR{UNSUPPORTED_VERSION} | the client's protocol major mismatches the server; show a "please refresh" and close (§4A ver rule). |
 | DRAW_OFFERED while an offer UI is already shown | idempotent — show one accept/decline affordance. |
 | Opponent never joins (ghost) | server aborts (GS-5/GS-6 join-timeout); client gets GAME_END{ABORT}. |
