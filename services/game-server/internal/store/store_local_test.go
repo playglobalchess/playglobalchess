@@ -157,3 +157,29 @@ func TestIntegration_RepairContract(t *testing.T) {
 		return s
 	})
 }
+
+// TestIntegration_LeaseContract runs the GS-9 lease and gap contract against
+// DynamoDB Local: the real engine reads the Update, condition and alias
+// expressions the in-process fake only matches by text.
+func TestIntegration_LeaseContract(t *testing.T) {
+	db := dynamoLocal(t)
+	runLeaseContract(t, func(t *testing.T) game.LeaseStore {
+		recreateTables(t, db)
+		s, err := New(context.Background(), db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	})
+}
+
+// TestIntegration_GapGuard proves the gap condition on the real engine.
+func TestIntegration_GapGuard(t *testing.T) {
+	db := dynamoLocal(t)
+	recreateTables(t, db)
+	s, err := New(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGapGuard(t, db, s)
+}
