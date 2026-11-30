@@ -4,9 +4,9 @@
 
 | Field | Value |
 |---|---|
-| Last updated | 2026-11-30 (main at PR #229) |
+| Last updated | 2026-11-30 (main at PR #245) |
 | Phase | **P0 foundations, with a first playable game.** G-A (engine) GREEN. The three G-D contract specs are RATIFIED (SPEC-S2-PROTOCOL, SPEC-PE-API-CONTRACT, SPEC-S3-DATA-MODEL). The wire codec is at **v1.3** and runs in Rust, iOS/Android bindings, wasm, Go and the web TS mirror. The game server (X-2) and the first web client (F-01) are merged and play a full game end to end in CI (`web-e2e`). X-3 accounts is specced (RATIFIED) and scaffolded. |
-| Next step | **Fix the existing defects before X-3, in the owner's agreed order.** Steps 1 to 4 are merged: engine (#195-#200, #205, #217), game rules and clocks (#206, #208-#212, #214, #215), quick safety fixes (#216, #218, #219, #222) and the transport sharding (#223; its follow-up guard is #224). Step 5 is under way: **GS-8 stage 1 (restart recovery on one node) is built** (#226, #230, #232-#234, #236, #237). Next is the GS-9 build (clock credit and outage abort, #207; spec merged in #229), then GS-8 stage 2 (#173 with #98, needs owner decisions D2 to D5), then #187 and #175, then the protocol bump list. X-3 accounts follows the agreed list. |
+| Next step | **Fix the existing defects before X-3, in the owner's agreed order.** Steps 1 to 4 are merged: engine (#195-#200, #205, #217), game rules and clocks (#206, #208-#212, #214, #215), quick safety fixes (#216, #218, #219, #222) and the transport sharding (#223; its follow-up guard is #224). Step 5 is under way: **GS-8 stage 1 (restart recovery on one node) is built** (#226, #230, #232-#234, #236, #237). **GS-9 build step 1 (the service record: lease, gaps, `service` node) is merged** (#243-#245); next is GS-9 step 2 (clock projection and the proof inside `Decide`, switch off), then steps 3 to 5 (#207), then GS-8 stage 2 (#173 with #98, needs owner decisions D2 to D5), then #187 and #175, then the protocol bump list. X-3 accounts follows the agreed list. |
 
 ## What is done
 
@@ -46,7 +46,8 @@
 
 ## Open work (72 open issues on 2026-11-30)
 
-- **GS-8 and GS-9.** GS-8 (#225) is the spec of record: stage 1 built, stage 2 not approved (decisions D2 to D5). GS-9 (#229, clock credit and outage abort for #207) is the spec of record, owner-approved at v0.8; it is not built, and its code citations are pinned to 104255c and re-checked at build step 1.
+- **GS-8 and GS-9.** GS-8 (#225) is the spec of record: stage 1 built, stage 2 not approved (decisions D2 to D5). GS-9 (#229, clock credit and outage abort for #207) is the spec of record, owner-approved at v0.8; build step 1 is merged (#243 re-checked the citations, #244 the lease and gap store, #245 the `service` node); nothing reads the snapshot yet, so there is no behaviour change. Steps 2 to 5 are not built.
+- **One live game per user (#105).** Built as the Lichess rule: a SEEK is refused while the user is on the move in a live game or moved less than 15 s ago, one pending seek per user (a new SEEK replaces it, a closing connection cancels its own), and frames fan out to every connection of a user with a cap of 8 (#240, #241, #242). #105 stays open for the distinct error code, which waits for the protocol bump (#130). Open questions Q-MM7 and Q-MM8 were decided in GS-5 section 3.5.
 - **Game server:** #98 and #173 stay open until GS-8 stage 2 and its #203 multi-node phase pass. Also open: #207 (outage credit, GS-9), #224 (guard against node-wide scans on hot paths), #235 (bound the AUTHENTICATE index reads, drop poison `live_games` rows at adoption), #92 (no per-connection frame ordering; GAME_END can overtake MOVE_ACCEPTED), #228 (no IaC for the DynamoDB tables).
 - **Protocol:** #105 (one live game per user is not enforced; needs an owner decision), #104 (no rate limit, connection cap, auth timeout or heartbeat), #131 (`MATCHED.opponent` carries the user id, not the handle), #150 (codec test gaps).
 - **Web:** low-time warnings and clock announcements are #142; the WEB-F01 DoD checkbox is #136.
