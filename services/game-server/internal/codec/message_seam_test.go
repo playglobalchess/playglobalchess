@@ -117,8 +117,8 @@ func TestServerSeamFromSharedCorpus(t *testing.T) {
 			servers++
 		}
 	}
-	if servers < 8 { // 8 §4A.2 S codes (incl v1.1 DRAW_OFFERED)
-		t.Fatalf("expected >=7 server vectors, got %d", servers)
+	if servers != 20 { // v1.4: 20 server vectors (14 through v1.3, 6 added by ADR-20)
+		t.Fatalf("expected 20 server vectors, got %d", servers)
 	}
 
 	for name, msg := range corpusServerMsgs() {
@@ -188,6 +188,8 @@ func corpusServerMsgs() map[string]ServerMsg {
 	pending.YouSeat, pending.PendingDrawBy, pending.TakebackBy, pending.TakebackAtPly = 1, 0, 1, 18
 	ended := baseState(e3, 1, []uint32{120000, 0}, 42, "d1h5")
 	ended.Status, ended.ResultVector, ended.Termination, ended.RunningSeat = StatusEnded, []uint8{2, 0}, 0x02, NoSeat
+	abortOutage := baseState(e3, 1, []uint32{120000, 90000}, 1, "e2e4")
+	abortOutage.Status, abortOutage.ResultVector, abortOutage.Termination, abortOutage.RunningSeat = StatusEnded, []uint8{1, 1}, 0x0B, NoSeat
 	return map[string]ServerMsg{
 		"server/matched": {Type: SMMatched, Matched: &MatchedPayload{
 			GameID: gid, SeatIdx: 0, Opponent: "grandmaster_jane",
@@ -228,6 +230,21 @@ func corpusServerMsgs() map[string]ServerMsg {
 		}},
 		"server/error": {Type: SMError, Error: &ErrorPayload{
 			Code: 0x05, Msg: "slow down", // RATE_LIMITED
+		}},
+		// v1.4 (ADR-20).
+		"server/service_status_paused": {Type: SMServiceStatus, ServiceStatus: &ServiceStatusPayload{
+			Paused: true, SinceMs: 1728000000250,
+		}},
+		"server/service_status_running": {Type: SMServiceStatus, ServiceStatus: &ServiceStatusPayload{}},
+		"server/game_end_abort_outage": {Type: SMGameEnd, GameEnd: &GameEndPayload{
+			GameID: gid, ResultVector: []uint8{1, 1}, Termination: 0x0B, RatingDelta: []int16{0, 0},
+		}},
+		"server/state_abort_outage": {Type: SMState, State: &StatePayload{GameID: gid, State: abortOutage}},
+		"server/move_rejected_server_busy": {Type: SMMoveRejected, MoveRejected: &MoveRejectedPayload{
+			GameID: gid, PlyExpected: 18, Reason: ReasonServerBusy,
+		}},
+		"server/error_server_busy": {Type: SMError, Error: &ErrorPayload{
+			Code: ECServerBusy, Msg: "server busy",
 		}},
 	}
 }

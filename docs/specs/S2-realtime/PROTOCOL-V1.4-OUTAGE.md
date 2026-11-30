@@ -18,10 +18,13 @@
 > [GAME-SERVER-GS9-OUTAGE-CREDIT.md](GAME-SERVER-GS9-OUTAGE-CREDIT.md). This
 > document pins only bytes, codes, tables and client rules.
 >
-> **Not implemented.** The shipped codec is v1.3. Why it blocks the switch: the
-> store encodes every event through the codec, which refuses termination `0x0B`
-> today, so the real store cannot persist a voided game's ending (GS-9 as-built
-> note, step 3a).
+> **Implemented in the codec, not yet in the server or web client.** The Rust
+> codec, UniFFI, wasm, the Go seams, the web TypeScript mirror and the
+> Swift and Kotlin parity suites carry sections 2 to 4, and the wire tables are
+> folded into `PROTOCOL.md` (wire 1.4). The real store persists
+> `GameEnded{ABORT_OUTAGE}`. Sections 5 (behaviour rows) and the amended client
+> rule are not in `PROTOCOL.md` yet: they describe server and web behaviour that
+> build steps 3 and 4 add, and they fold in with those changes.
 
 ## 1. Summary of changes
 
@@ -136,14 +139,20 @@ already carries `TermAbortOutage`), the web TS mirror
 4. **Web client**: the pending move and the pause notice (GS-9 section 7).
 5. GS-9 build step 5 (the switch) only after 2 to 4.
 
+**Rollout constraints (from the codec review).**
+- **Rollback.** A v1.3 build cannot decode a stored `GameEnded{ABORT_OUTAGE 0x0B}`: the whole game fails to load. The server must not write `0x0B` until every reader of the event store runs v1.4. Build step 5 (the switch) is gated on this as well as on steps 3 and 4.
+- **Web client.** Until build step 4, a v1.4 web client treats `ERROR{SERVER_BUSY}` as a generic sticky error, shows `MOVE_REJECTED{SERVER_BUSY}` as an unknown reject, and drops `SERVICE_STATUS`. That is harmless only while no server sends them, so step 5 must not ship before step 4.
+- **What the codec does not enforce.** `ABORT_OUTAGE` requires an all-draws result vector, but the codec only checks that the termination is a known value. The all-draws rule is enforced by the Go fold (`game/statemachine.go`, the `ABORT_OUTAGE` case), not on the wire.
+
 ## 9. Acceptance criteria
 
 - [ ] ADR-20 reviewed by S2, S4, S5, S6, PE and the architecture group, and the review recorded here.
-- [ ] Codec, UniFFI, wasm, the Go seams and the web mirror implement sections 2 to 4.
-- [ ] Golden corpus per section 6, reproduced byte-for-byte by Rust, Go and wasm.
-- [ ] Swift and Kotlin parity read `SERVICE_STATUS` and `ABORT_OUTAGE` through the generated bindings.
-- [ ] The real store persists and reloads `GameEnded{ABORT_OUTAGE}` (DynamoDB Local in CI).
-- [ ] Sections 2 to 5 folded into `PROTOCOL.md` (wire 1.4); docs-check green.
+- [x] Codec, UniFFI, wasm, the Go seams and the web mirror implement sections 2 to 4.
+- [x] Golden corpus per section 6, reproduced byte-for-byte by Rust, Go and wasm.
+- [x] Swift (run on the host) and Kotlin (binding compiles; the run is device-gated) parity read `SERVICE_STATUS` and `ABORT_OUTAGE` through the generated bindings.
+- [x] The real store persists and reloads `GameEnded{ABORT_OUTAGE}` (codec level, `TestTheCodecEncodesAndReloadsAbortOutage`; the DynamoDB Local run is CI).
+- [x] Sections 2 to 4 folded into `PROTOCOL.md` (wire 1.4), docs-check green.
+- [ ] Section 5 rows and the MOVE-resend exemption folded into `PROTOCOL.md`, with build steps 3 and 4.
 - [ ] Web client contract tests for the exemption: no resend after a send with no reply; resend after `SERVER_BUSY`; discard and `RESYNC` for any other reply.
 
 ## 10. Open questions

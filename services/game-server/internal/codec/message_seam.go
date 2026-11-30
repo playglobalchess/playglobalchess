@@ -120,6 +120,7 @@ const (
 	ReasonNotYourTurn uint8 = 0x04
 	ReasonNotYourSeat uint8 = 0x05
 	ReasonUnknownGame uint8 = 0x06
+	ReasonServerBusy  uint8 = 0x07 // v1.4 (ADR-20): not applied, no fresh proof
 )
 
 // Frozen §4A.7 ERROR codes (mirrors the Rust ErrorCode enum8).
@@ -130,6 +131,7 @@ const (
 	ECUnauthenticated    uint8 = 0x04
 	ECRateLimited        uint8 = 0x05
 	ECInternal           uint8 = 0x06
+	ECServerBusy         uint8 = 0x07 // v1.4 (ADR-20): not applied, no fresh proof
 )
 
 // Server message discriminants — serde VARIANT INDEX (declaration order of the
@@ -145,7 +147,8 @@ const (
 	SMTakebackOffered                       // 7 (§4A v1.3, ADR-19 — before Error)
 	SMTakebackDeclined                      // 8 (§4A v1.3)
 	SMDrawDeclined                          // 9 (§4A v1.3)
-	SMError                                 // 10
+	SMServiceStatus                         // 10 (§4A v1.4, ADR-20 — before Error)
+	SMError                                 // 11
 )
 
 // Frozen §4A.10 STATE status codes (v1.3).
@@ -207,7 +210,16 @@ type ServerMsg struct {
 	TakebackOffered *TakebackOfferedPayload
 	// TakebackDeclined and DrawDeclined share one payload shape.
 	SeatNotice *SeatNoticePayload
-	Error      *ErrorPayload
+	// v1.4 (ADR-20).
+	ServiceStatus *ServiceStatusPayload
+	Error         *ErrorPayload
+}
+
+// ServiceStatusPayload — §4A v1.4 SERVICE_STATUS: paused:bool, since_ms:u64.
+// SinceMs is 0 when not paused (a decode invariant the Rust codec enforces).
+type ServiceStatusPayload struct {
+	Paused  bool
+	SinceMs uint64
 }
 
 // DrawOfferedPayload — §4A v1.1 (ADR-17) DRAW_OFFERED: game_id, by:u8.
@@ -238,7 +250,7 @@ type MoveAcceptedPayload struct {
 type MoveRejectedPayload struct {
 	GameID      string
 	PlyExpected uint32
-	Reason      uint8 // §4A.4 Reason enum8 byte (ILLEGAL=0x01..UNKNOWN_GAME=0x06).
+	Reason      uint8 // §4A.4 Reason enum8 byte (ILLEGAL=0x01..SERVER_BUSY=0x07).
 }
 
 // StatePayload — §4A.3 STATE: game_id, state (StateBody inline).
@@ -532,6 +544,12 @@ func marshalServerIntermediate(m ServerMsg) ([]byte, error) {
 		}
 		w.str(m.SeatNotice.GameID)
 		w.u8(m.SeatNotice.SeatIdx)
+	case SMServiceStatus:
+		if m.ServiceStatus == nil {
+			return nil, errNilPayload("ServiceStatus")
+		}
+		w.boolean(m.ServiceStatus.Paused)
+		w.uvarint(m.ServiceStatus.SinceMs)
 	case SMError:
 		if m.Error == nil {
 			return nil, errNilPayload("Error")
@@ -692,6 +710,16 @@ func unmarshalServerIntermediate(b []byte) (ServerMsg, error) {
 			return ServerMsg{}, err
 		}
 		m = ServerMsg{Type: ServerMsgType(variant), SeatNotice: &SeatNoticePayload{GameID: gid, SeatIdx: seat}}
+	case SMServiceStatus:
+		paused, err := r.boolean()
+		if err != nil {
+			return ServerMsg{}, err
+		}
+		since, err := r.uvarint()
+		if err != nil {
+			return ServerMsg{}, err
+		}
+		m = ServerMsg{Type: SMServiceStatus, ServiceStatus: &ServiceStatusPayload{Paused: paused, SinceMs: since}}
 	case SMError:
 		code, err := r.u8()
 		if err != nil {

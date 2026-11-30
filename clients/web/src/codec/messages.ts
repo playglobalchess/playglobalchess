@@ -31,6 +31,7 @@ export const Reason = {
   NotYourTurn: 4,
   NotYourSeat: 5,
   UnknownGame: 6,
+  ServerBusy: 7, // §4A v1.4 (ADR-20): not applied, no fresh proof
 } as const;
 export type ReasonCode = (typeof Reason)[keyof typeof Reason];
 
@@ -46,6 +47,7 @@ export const Termination = {
   FiftyMove: 8,
   Insufficient: 9,
   TimeoutVsInsufficient: 10,
+  AbortOutage: 11, // §4A v1.4 (ADR-20)
 } as const;
 export type TerminationCode = (typeof Termination)[keyof typeof Termination];
 
@@ -57,6 +59,7 @@ export const ErrorCode = {
   Unauthenticated: 4,
   RateLimited: 5,
   Internal: 6,
+  ServerBusy: 7, // §4A v1.4 (ADR-20): not applied, no fresh proof
 } as const;
 export type ErrorCodeValue = (typeof ErrorCode)[keyof typeof ErrorCode];
 
@@ -132,6 +135,7 @@ export type ServerMsg =
   | { TakebackOffered: { game_id: GameId; seat_idx: number; at_ply: number } } // §4A v1.3 (ADR-19)
   | { TakebackDeclined: { game_id: GameId; seat_idx: number } } // §4A v1.3
   | { DrawDeclined: { game_id: GameId; seat_idx: number } } // §4A v1.3
+  | { ServiceStatus: { paused: boolean; since_ms: bigint } } // §4A v1.4 (ADR-20); since_ms is 0 unless paused
   | { Error: { code: ErrorCodeValue; msg: string } };
 
 // --- discriminant helpers (externally-tagged tag extraction) ---------------

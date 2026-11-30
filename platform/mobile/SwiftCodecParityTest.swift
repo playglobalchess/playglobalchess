@@ -25,6 +25,13 @@ let SERVER_STATE_PENDING_HEX =
 let EVENT_RATING_APPLIED_HEX =
     "2967616d652f66343761633130622d353863632d343337322d613536372d3065303262326333643437390c0c008080cea6a5320e626c69747a2d7374616e646172640200b817d0173c8fc2753d01b817a0173c8fc2753d"
 
+// §4A v1.4 (ADR-20).
+let SERVER_SERVICE_STATUS_HEX = "018b01fa81cea6a532"
+let SERVER_GAME_END_ABORT_OUTAGE_HEX =
+    "01852466343761633130622d353863632d343337322d613536372d3065303262326333643437390201010b020000"
+let SERVER_MOVE_REJECTED_BUSY_HEX =
+    "01832466343761633130622d353863632d343337322d613536372d3065303262326333643437391207"
+
 func fromHex(_ h: String) -> Data {
     var out = Data()
     var i = h.startIndex
@@ -69,6 +76,34 @@ do {
         check(false, "server state (§4A v1.3) decodes as .state")
     }
     check(try encodeServer(msg: stMsg) == st, "server state (§4A v1.3) decode→re-encode identical")
+
+    // §4A v1.4 (ADR-20): SERVICE_STATUS, ABORT_OUTAGE and SERVER_BUSY.
+    let ss = fromHex(SERVER_SERVICE_STATUS_HEX)
+    let ssMsg = try decodeServer(frame: ss)
+    if case let .serviceStatus(paused, sinceMs) = ssMsg {
+        check(paused && sinceMs == 1_728_000_000_250, "server service_status (§4A v1.4) fields read through the binding")
+    } else {
+        check(false, "server service_status (§4A v1.4) decodes as .serviceStatus")
+    }
+    check(try encodeServer(msg: ssMsg) == ss, "server service_status (§4A v1.4) decode→re-encode identical")
+
+    let ge = fromHex(SERVER_GAME_END_ABORT_OUTAGE_HEX)
+    let geMsg = try decodeServer(frame: ge)
+    if case let .gameEnd(_, _, termination, _) = geMsg {
+        check(termination == .abortOutage, "server game_end (§4A v1.4) reads ABORT_OUTAGE through the binding")
+    } else {
+        check(false, "server game_end (§4A v1.4) decodes as .gameEnd")
+    }
+    check(try encodeServer(msg: geMsg) == ge, "server game_end ABORT_OUTAGE decode→re-encode identical")
+
+    let mr = fromHex(SERVER_MOVE_REJECTED_BUSY_HEX)
+    let mrMsg = try decodeServer(frame: mr)
+    if case let .moveRejected(_, _, reason) = mrMsg {
+        check(reason == .serverBusy, "server move_rejected (§4A v1.4) reads SERVER_BUSY through the binding")
+    } else {
+        check(false, "server move_rejected (§4A v1.4) decodes as .moveRejected")
+    }
+    check(try encodeServer(msg: mrMsg) == mr, "server move_rejected SERVER_BUSY decode→re-encode identical")
 
     // Event.
     let e = fromHex(EVENT_RATING_APPLIED_HEX)

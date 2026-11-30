@@ -7,22 +7,27 @@ import (
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 )
 
-// GS-9 step 3a gate. The Rust codec's Termination enum stops at 0x0A, so the
-// real store cannot persist GameEnded{ABORT_OUTAGE 0x0B} until the ADR-20 codec
-// bump (GS-9 step 4). With the switch on that would leave a voided game that
-// can never end. This test pins the fact; when step 4 lands it must be flipped
-// to assert success, and step 5 (switch on) must not ship before that.
-func TestTheCodecCannotYetEncodeAbortOutage(t *testing.T) {
-	enc := func(term game.Termination) error {
-		_, err := codec.EncodeEvent(codec.EventHeader{StreamID: "game/x", Seq: 1, SchemaVer: currentEncodingVersion, TS: 1},
-			game.Event{Type: game.EvGameEnded, GameEnded: &game.GameEnded{
-				ResultVector: []game.Result{game.ResultDraw, game.ResultDraw}, Termination: term}})
-		return err
+// GS-9 step 4 (ADR-20). The v1.4 codec carries termination 0x0B, so the real
+// store can persist GameEnded{ABORT_OUTAGE}: the voided game's ending is
+// storable and reloads unchanged. Before v1.4 this test pinned the refusal.
+func TestTheCodecEncodesAndReloadsAbortOutage(t *testing.T) {
+	hdr := codec.EventHeader{StreamID: "game/x", Seq: 1, SchemaVer: currentEncodingVersion, TS: 1}
+	ev := game.Event{Type: game.EvGameEnded, GameEnded: &game.GameEnded{
+		ResultVector: []game.Result{game.ResultDraw, game.ResultDraw}, Termination: game.TermAbortOutage}}
+	b, err := codec.EncodeEvent(hdr, ev)
+	if err != nil {
+		t.Fatalf("ABORT_OUTAGE must encode: %v", err)
 	}
-	if err := enc(game.TermAbort); err != nil {
-		t.Fatalf("ABORT must encode: %v", err)
+	_, got, err := codec.DecodeEvent(b)
+	if err != nil {
+		t.Fatalf("ABORT_OUTAGE must decode: %v", err)
 	}
-	if err := enc(game.TermAbortOutage); err == nil {
-		t.Fatal("the codec now encodes 0x0B: flip this test, and check step 5's prerequisite is met")
+	if got.Type != game.EvGameEnded || got.GameEnded.Termination != game.TermAbortOutage {
+		t.Fatalf("reloaded %+v, want GameEnded{ABORT_OUTAGE}", got)
+	}
+	// An unknown termination is still refused.
+	ev.GameEnded.Termination = 0x0C
+	if _, err := codec.EncodeEvent(hdr, ev); err == nil {
+		t.Fatal("termination 0x0C must be refused")
 	}
 }

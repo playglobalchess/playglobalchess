@@ -6,7 +6,7 @@ import {
   decodeClientFrame,
   codecProtocolVersion,
 } from "./seam";
-import { Termination, type ClientMsg, type ServerMsg } from "./messages";
+import { ErrorCode, Reason, Termination, type ClientMsg, type ServerMsg } from "./messages";
 import { sb } from "../test/stateBody";
 
 // Step-2 proof: the typed TS layer round-trips through the REAL wasm seam (the
@@ -69,6 +69,28 @@ describe("typed codec seam", () => {
       const back = decode(frame);
       expect(back).toEqual(msg);
     }
+  });
+
+  it("round-trips the v1.4 frames (ADR-20) through the real codec", () => {
+    const gid = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
+    const msgs: ServerMsg[] = [
+      { ServiceStatus: { paused: true, since_ms: 1_728_000_000_250n } },
+      { ServiceStatus: { paused: false, since_ms: 0n } },
+      { MoveRejected: { game_id: gid, ply_expected: 18, reason: Reason.ServerBusy } },
+      { Error: { code: ErrorCode.ServerBusy, msg: "server busy" } },
+      { GameEnd: { game_id: gid, result_vector: [1, 1], termination: Termination.AbortOutage, rating_delta: [0, 0] } },
+    ];
+    for (const msg of msgs) {
+      expect(decode(encodeServerFrame(msg))).toEqual(msg);
+    }
+  });
+
+  it("refuses SERVICE_STATUS with paused=false and a since_ms", () => {
+    expect(() => encodeServerFrame({ ServiceStatus: { paused: false, since_ms: 7n } })).toThrow();
+    // ver | 0x8B | paused=0 | since_ms=7
+    expect(() => decode(new Uint8Array([0x01, 0x8b, 0x00, 0x07]))).toThrow();
+    // paused byte 0x02 is not a bool
+    expect(() => decode(new Uint8Array([0x01, 0x8b, 0x02, 0x00]))).toThrow();
   });
 
   it("throws (does not trap) on a malformed frame", () => {

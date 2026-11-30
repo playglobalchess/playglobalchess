@@ -510,6 +510,75 @@ pub fn corpus() -> Vec<(&'static str, Item)> {
                 },
             )),
         ),
+        // --- v1.4 (ADR-20) ---
+        (
+            "server/service_status_paused",
+            Item::Server(ServerMsg::ServiceStatus {
+                paused: true,
+                since_ms: 1_728_000_000_250,
+            }),
+        ),
+        (
+            "server/service_status_running",
+            Item::Server(ServerMsg::ServiceStatus {
+                paused: false,
+                since_ms: 0,
+            }),
+        ),
+        (
+            "server/game_end_abort_outage",
+            Item::Server(ServerMsg::GameEnd {
+                game_id: gid(),
+                result_vector: vec![pgc_protocol::RESULT_DRAW, pgc_protocol::RESULT_DRAW],
+                termination: Termination::ABORT_OUTAGE,
+                rating_delta: vec![0, 0],
+            }),
+        ),
+        (
+            "server/state_abort_outage",
+            Item::Server(ServerMsg::State {
+                game_id: gid(),
+                state: StateBody {
+                    status: Status::ENDED,
+                    result_vector: vec![pgc_protocol::RESULT_DRAW, pgc_protocol::RESULT_DRAW],
+                    termination: Termination::ABORT_OUTAGE.value(),
+                    running_seat: NO_SEAT,
+                    ..base_state(
+                        "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1",
+                        1,
+                        vec![120_000, 90_000],
+                        1,
+                        "e2e4",
+                    )
+                },
+            }),
+        ),
+        (
+            "server/move_rejected_server_busy",
+            Item::Server(ServerMsg::MoveRejected {
+                game_id: gid(),
+                ply_expected: 18,
+                reason: Reason::SERVER_BUSY,
+            }),
+        ),
+        (
+            "server/error_server_busy",
+            Item::Server(ServerMsg::Error {
+                code: ErrorCode::SERVER_BUSY,
+                msg: "server busy".to_string(),
+            }),
+        ),
+        (
+            "event/game_ended_abort_outage",
+            Item::Event(ev(
+                18,
+                0,
+                GameEvent::GameEnded {
+                    result_vector: vec![pgc_protocol::RESULT_DRAW, pgc_protocol::RESULT_DRAW],
+                    termination: Termination::ABORT_OUTAGE,
+                },
+            )),
+        ),
     ]
 }
 

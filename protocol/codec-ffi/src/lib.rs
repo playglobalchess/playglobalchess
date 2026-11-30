@@ -82,6 +82,8 @@ pub enum Reason {
     NotYourTurn,
     NotYourSeat,
     UnknownGame,
+    /// §4A v1.4 (ADR-20).
+    ServerBusy,
 }
 
 impl Reason {
@@ -93,6 +95,7 @@ impl Reason {
             Reason::NotYourTurn => CoreReason::NOT_YOUR_TURN,
             Reason::NotYourSeat => CoreReason::NOT_YOUR_SEAT,
             Reason::UnknownGame => CoreReason::UNKNOWN_GAME,
+            Reason::ServerBusy => CoreReason::SERVER_BUSY,
         }
     }
     fn from_core(r: CoreReason) -> Result<Self, FfiCodecError> {
@@ -103,6 +106,7 @@ impl Reason {
             CoreReason::NOT_YOUR_TURN => Reason::NotYourTurn,
             CoreReason::NOT_YOUR_SEAT => Reason::NotYourSeat,
             CoreReason::UNKNOWN_GAME => Reason::UnknownGame,
+            CoreReason::SERVER_BUSY => Reason::ServerBusy,
             other => {
                 return Err(FfiCodecError::MalformedPayload {
                     detail: format!("unknown reason 0x{:02x}", other.value()),
@@ -125,6 +129,8 @@ pub enum Termination {
     Fiftymove,
     Insufficient,
     TimeoutVsInsufficient,
+    /// §4A v1.4 (ADR-20).
+    AbortOutage,
 }
 
 impl Termination {
@@ -140,6 +146,7 @@ impl Termination {
             Termination::Fiftymove => CoreTerm::FIFTYMOVE,
             Termination::Insufficient => CoreTerm::INSUFFICIENT,
             Termination::TimeoutVsInsufficient => CoreTerm::TIMEOUT_VS_INSUFFICIENT,
+            Termination::AbortOutage => CoreTerm::ABORT_OUTAGE,
         }
     }
     fn from_core(t: CoreTerm) -> Result<Self, FfiCodecError> {
@@ -154,6 +161,7 @@ impl Termination {
             CoreTerm::FIFTYMOVE => Termination::Fiftymove,
             CoreTerm::INSUFFICIENT => Termination::Insufficient,
             CoreTerm::TIMEOUT_VS_INSUFFICIENT => Termination::TimeoutVsInsufficient,
+            CoreTerm::ABORT_OUTAGE => Termination::AbortOutage,
             other => {
                 return Err(FfiCodecError::MalformedPayload {
                     detail: format!("unknown termination 0x{:02x}", other.value()),
@@ -172,6 +180,8 @@ pub enum ErrorCode {
     Unauthenticated,
     RateLimited,
     Internal,
+    /// §4A v1.4 (ADR-20).
+    ServerBusy,
 }
 
 impl ErrorCode {
@@ -183,6 +193,7 @@ impl ErrorCode {
             ErrorCode::Unauthenticated => CoreErr::UNAUTHENTICATED,
             ErrorCode::RateLimited => CoreErr::RATE_LIMITED,
             ErrorCode::Internal => CoreErr::INTERNAL,
+            ErrorCode::ServerBusy => CoreErr::SERVER_BUSY,
         }
     }
     fn from_core(c: CoreErr) -> Result<Self, FfiCodecError> {
@@ -193,6 +204,7 @@ impl ErrorCode {
             CoreErr::UNAUTHENTICATED => ErrorCode::Unauthenticated,
             CoreErr::RATE_LIMITED => ErrorCode::RateLimited,
             CoreErr::INTERNAL => ErrorCode::Internal,
+            CoreErr::SERVER_BUSY => ErrorCode::ServerBusy,
             other => {
                 return Err(FfiCodecError::MalformedPayload {
                     detail: format!("unknown error code 0x{:02x}", other.value()),
@@ -391,6 +403,11 @@ pub enum ServerMsg {
     DrawDeclined {
         game_id: String,
         seat_idx: u8,
+    },
+    /// §4A v1.4 (ADR-20). `since_ms` is 0 when not paused.
+    ServiceStatus {
+        paused: bool,
+        since_ms: u64,
     },
     Error {
         code: ErrorCode,
@@ -678,6 +695,10 @@ impl ServerMsg {
                 game_id: GameId::from(game_id.as_str()),
                 seat_idx: *seat_idx,
             },
+            ServerMsg::ServiceStatus { paused, since_ms } => CoreServer::ServiceStatus {
+                paused: *paused,
+                since_ms: *since_ms,
+            },
         })
     }
 
@@ -757,6 +778,10 @@ impl ServerMsg {
             CoreServer::DrawDeclined { game_id, seat_idx } => ServerMsg::DrawDeclined {
                 game_id: game_id.as_str().to_string(),
                 seat_idx: *seat_idx,
+            },
+            CoreServer::ServiceStatus { paused, since_ms } => ServerMsg::ServiceStatus {
+                paused: *paused,
+                since_ms: *since_ms,
             },
         })
     }
@@ -1075,6 +1100,52 @@ mod tests {
         };
         let bytes = encode_event(e.clone()).unwrap();
         assert_eq!(decode_event(bytes).unwrap(), e);
+    }
+
+    /// §4A v1.4 (ADR-20): the corpus frames `server/service_status_paused`,
+    /// `server/game_end_abort_outage` and `server/move_rejected_server_busy`
+    /// decode through the UniFFI types, expose the new values, and re-encode to
+    /// the identical bytes. Both conversion directions are exercised.
+    #[test]
+    fn v14_frames_round_trip_through_the_ffi_types() {
+        fn hex(h: &str) -> Vec<u8> {
+            (0..h.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+                .collect()
+        }
+        let ss = hex("018b01fa81cea6a532");
+        assert_eq!(
+            decode_server(ss.clone()).unwrap(),
+            ServerMsg::ServiceStatus {
+                paused: true,
+                since_ms: 1_728_000_000_250
+            }
+        );
+        let ge = hex("01852466343761633130622d353863632d343337322d613536372d3065303262326333643437390201010b020000");
+        match decode_server(ge.clone()).unwrap() {
+            ServerMsg::GameEnd { termination, .. } => {
+                assert_eq!(termination, Termination::AbortOutage)
+            }
+            other => panic!("not a GameEnd: {other:?}"),
+        }
+        let mr = hex(
+            "01832466343761633130622d353863632d343337322d613536372d3065303262326333643437391207",
+        );
+        match decode_server(mr.clone()).unwrap() {
+            ServerMsg::MoveRejected { reason, .. } => assert_eq!(reason, Reason::ServerBusy),
+            other => panic!("not a MoveRejected: {other:?}"),
+        }
+        for frame in [ss, ge, mr] {
+            let m = decode_server(frame.clone()).unwrap();
+            assert_eq!(encode_server(m).unwrap(), frame);
+        }
+        // The error code takes the same path.
+        let e = ServerMsg::Error {
+            code: ErrorCode::ServerBusy,
+            msg: "server busy".into(),
+        };
+        assert_eq!(decode_server(encode_server(e.clone()).unwrap()).unwrap(), e);
     }
 
     #[test]
