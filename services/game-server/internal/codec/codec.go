@@ -26,6 +26,7 @@ package codec
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"unsafe"
 )
@@ -54,6 +55,20 @@ func (e Err) Error() string {
 	default:
 		return fmt.Sprintf("codec: unknown error %d", int32(e))
 	}
+}
+
+// IsUnknownType reports whether err is the seam saying a frame carries a type
+// code this build does not know: written by a newer build.
+func IsUnknownType(err error) bool {
+	var ce Err
+	return errors.As(err, &ce) && int32(ce) == C.PGC_ERR_UNKNOWN_TYPE
+}
+
+// IsUnsupportedVersion reports whether err is the seam refusing a frame whose
+// protocol version this build does not speak.
+func IsUnsupportedVersion(err error) bool {
+	var ce Err
+	return errors.As(err, &ce) && int32(ce) == C.PGC_ERR_UNSUPPORTED_VERSION
 }
 
 // reencode is the shared body: call one of the C reencode_* fns, copy the
