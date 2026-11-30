@@ -5,9 +5,9 @@
 | Spec ID | SPEC-S2-GAME-SERVER-GS8 (closes Q-GS2; amends GS-3 §3.5/§6, GS-6 §3.2/§3.4/§5/§6.3, GS-7 §3.5) |
 | Owner | S2 Real-time |
 | Status | DRAFT |
-| Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended). Stage 2 is not approved. |
-| Version | 0.3 (two stages; v0.1 and v0.2 each had one independent review) |
-| Last updated | 2026-11-27 |
+| Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended) and built (#226, #230, #232, #233, #234, #236, #237). Stage 2 is not approved. |
+| Version | 0.4 (v0.3 plus drift corrections to the stage 1 build, §13) |
+| Last updated | 2026-11-30 |
 | Fixes (issues) | #98 (stage 1 restart half, stage 2 failover half), #173 (stage 2); #203 is their acceptance test |
 | Depends on | GS-3 (session), GS-4 (event store, seq-conditional append), GS-5 (Redis pool), GS-6 (transport), GS-7 (fold) |
 | Gates it feeds | G-E (scale proven). XII.2 launch bar: chaos test with zero in-progress-game loss. |
@@ -100,13 +100,16 @@ live games, and nothing public describes a crash.
 
 ### 4.2 One constructor
 
-`startGame(gameID, role)` is the only way a session comes into being. `role` is
-`pair`, `resync` or `adopt`. It reads the stream, takes the time control from
-`GameCreated`, folds, repairs a half-terminal stream (`CmdFinishHalfTerminal`)
-and **always** arms the deadline timer (#182), which is what a rebuilt game
-lacks today (#98, finding from #212).
+`Server.startGame(ctx, gameID, tcID, players)` (`transport/start.go:35`) is
+the only way a session comes into being. A fresh pairing passes the time
+control and players it already has; adoption and AUTHENTICATE pass neither, and
+`startGame` reads them from the stream. It folds, repairs a half-terminal stream
+(`CmdFinishHalfTerminal`) and **always** arms the deadline timer (#182), which
+is what a rebuilt game lacked (#98, finding from #212). A game whose stream has
+already ended is not started (`errGameEnded`).
 
-The join timer is armed only for `pair`. Its "joined" signal is process-local,
+The join timer is armed only by the pairing route (`deliverMatched`), never by
+`startGame`. Its "joined" signal is process-local,
 so re-arming it on a rebuild would abort a live game whose players are briefly
 disconnected. A rebuilt game below two plies is bounded by the first-move
 timeout (GS-7 §3.5), which is measured from the stored `ClockStarted`.
@@ -132,11 +135,18 @@ checked when this is built.
 fold drops today), so the session can name the keys at the ending. This is a
 GS-7 amendment (§10).
 
-**Index operations.** `AppendBatch` and `Append` take a list of index
-operations (`Put`, `Delete`, `Update`; stage 2's claim needs `Update` of
-`owner_node`). The rule is: any write that contains `GameEnded` carries the
-ending operations, including the lone `GameEnded` that `decideFinishHalfTerminal`
-emits through `Append`. All run in one `TransactWriteItems`.
+**Index operations.** The index store is `game.IndexedStore`
+(`game/index.go:85`): `AppendIndexed` commits events and index operations
+(`Put`, `Delete`, `Update`; stage 2's claim needs `Update` of `owner_node`) in
+one `TransactWriteItems`, and `RepairIndex` applies `Put` and `Delete` with no
+event, for rows that disagree with the stream. `Append` and `AppendBatch` are
+unchanged. The rule is: any write that contains `GameEnded` goes through
+`AppendIndexed` with the ending operations, including the lone `GameEnded` that
+`decideFinishHalfTerminal` emits. If the index refuses the operations for a
+deterministic reason (`ErrBadIndexOp`, `ErrBadIndexConfig`), the game still
+ends with the plain write, because a game must always be able to end and the
+rows are hints. The index is off unless `Server.SetIndex` is called, which
+configures the matchmaker and every session together.
 
 - Opening (exactly 3 events, then `ClockStarted` is a separate write by
   `NewSession`; if the node dies between them, adoption stamps `ClockStarted`
@@ -154,10 +164,15 @@ G-E, and the shard count is chosen with headroom because it is hard to change.
 
 **Recently ended.** A user who closes the tab mid-game, loses on time and
 reopens it holds no game id (the web client keeps `liveGameId` in memory only).
-Today `missedEnds` pushes the ended STATE on AUTHENTICATE. Stage 1 keeps that
-behaviour: AUTHENTICATE reads `user_recent_games`, pushes each ended STATE from
-the stream (`resyncEnded`), and deletes the entry, as today. This restores
-`missedEnds` durably instead of removing it.
+`missedEnds` pushed the ended STATE on AUTHENTICATE. Stage 1 keeps that
+behaviour durably: AUTHENTICATE reads `user_recent_games` (at most 32 rows),
+pushes each ended STATE from the stream, and deletes the row once the STATE is
+handed to the connection. To keep "shown once", a user who receives GAME_END
+live has their row deleted right after it (one extra write per ended game), and
+a RESYNC that shows an ended game deletes it too. A user with two connections
+gets a missed ending on one of them, as before. "Handed" means queued: a
+connection that dies right after loses that one push, as with `missedEnds`.
+With the index off, the in-memory `missedEnds` path is unchanged.
 
 Stale entries. Every consumer folds the stream before acting. Adoption deletes
 the entries of any game whose stream is ended, and AUTHENTICATE does the same
@@ -170,7 +185,7 @@ part of stage 1.
 ### 4.4 Adoption at start and on AUTHENTICATE
 
 - **At start.** The node queries every `live_games` shard and calls
-  `startGame(adopt)` for each game, with bounded concurrency (configured,
+  `startGame` for each game, with bounded concurrency (configured,
   starting at 32) and a startup time budget, because folding goes through the
   engine once per ply. Deadline-first order is not available without folding, so
   the order is by id (oldest first); a fold that finds a due clock ends the game
@@ -178,21 +193,30 @@ part of stage 1.
 - **Transport state for an adopted game.** `startGame` lives in `Server`, not
   `Registry`, because it arms the ticker (`armFlagTicker` calls
   `broadcastGameEnd` and `dropGame`). It first reads the stream for the time
-  control, then builds the session. It fills the per-game user map and
-  `userGames` from the index entry's `seat`, so AUTHENTICATE binds the seat and
-  MOVE does not answer NOT_YOUR_SEAT.
+  control, then builds the session. It fills the per-game user map from the
+  stream's `PlayerJoined` events, never from an index row, so a forged or stale
+  row cannot seat anyone; AUTHENTICATE binds the seat, and MOVE does not answer
+  NOT_YOUR_SEAT.
 - **On AUTHENTICATE.** The edge queries `user_live_games` (newest first, limit
-  8) and `user_recent_games`, and calls `startGame(resync)` for each live game
+  8) and `user_recent_games`, and calls `startGame` for each live game
   not yet adopted. The registry shares one build per game (#174). A reconnect
   storm costs two Queries per user.
-- **A failed lookup is defined.** If either Query fails, AUTHENTICATE fails
-  with a retryable `ERROR{INTERNAL}`; the connection is not marked
-  authenticated, so a SEEK cannot pair the user into a second game while the
-  first is live.
+- **A failed lookup is defined.** If either Query fails, or a live game
+  cannot be started or read for a reason that may pass (a store error, a
+  timeout, a cancelled build), AUTHENTICATE fails with a retryable
+  `ERROR{INTERNAL}` and the connection is not registered. Every step that can
+  refuse runs before anything is bound, sent or deleted, so a refused login
+  loses no missed ending and does not unseat the user's other connection. A row
+  that is wrong for good (no stream, a stream that does not seat the user, an
+  unknown time control, a stream the engine cannot fold) is deleted instead, so
+  it cannot lock the user out. An event type this build does not know
+  (`ErrUnknownEvent`, a newer build's stream) never deletes a row. Nothing here
+  stops a logged-in user from SEEKing while a game is live; that guard is #105.
 - **An ambiguous opening.** If `createGame` times out, the matchmaker re-reads
   the stream as `committedAnyway` does and treats a committed opening as paired,
   so the index never shows a game the client was never told about.
-- A game found ended is not started; its live entries are deleted.
+- A game found ended is not started; its live entries are deleted
+  (`RepairIndex`), and its ending is pushed once to the user whose row it was.
 
 ### 4.5 Clients and the frozen rules
 
@@ -218,7 +242,7 @@ ships only while rated play is disabled (`SetRatedEnabled`, off by default since
 | Killed after persist, before ack | No retransmit. The reconnect STATE shows the move; the rebuilt session adds no duplicate event | kill after write, before ack |
 | Closed tab, lost on time, reopened | AUTHENTICATE pushes the ended STATE from `user_recent_games`, once | end a game with no client, reconnect |
 | Ending written through the lone-`GameEnded` repair path | The index deletes and recent-game puts are written too | half-terminal fault store |
-| AUTHENTICATE lookup fails | Retryable error, no SEEK allowed | fault store on the index |
+| AUTHENTICATE lookup fails | Retryable error; the login is not registered | fault store on the index |
 | Killed with both players disconnected | Adoption arms the deadline timer; the clock runs out and the game ends | kill, adopt, advance time, expect GAME_END |
 | Killed at ply 0 or 1 | No join timer on adopt; the first-move timeout bounds it | kill, adopt, advance past the timeout, expect abort |
 | Index entry for an ended game | Adoption deletes it | seed a stale entry, start |
@@ -233,7 +257,14 @@ assertion over the committed log.
 
 Stage 1 is done when the §4.6 tests pass, the transactional index passes the
 contiguity cases against MemStore and DynamoDB Local, and a restart of the game
-server in the e2e environment leaves every live game playable. It closes the
+server in the e2e environment leaves every live game playable.
+
+**Status (2026-11-30): met.** The §4.6 rows are tested in the transport,
+session and matchmaking suites and by the #203 crash phase (#236); the index
+contract runs against DynamoDB Local in CI; `clients/web/e2e/restart.e2e.test.ts`
+(#237) kills the e2e server mid-game with SIGKILL, restarts it on DynamoDB
+Local, and both clients get the game back and play on. Stage 1 ships only while
+rated play is off (Q1). It closes the
 restart half of #98 only; #98 and #173 close when stage 2's #203 phase passes.
 
 ## 6. Stage 2 — more than one node (designed now, decided later)
@@ -385,6 +416,9 @@ The harness needs fake membership and partition injection first (plan step 3).
    always-armed deadline timer, adoption at start, AUTHENTICATE lookup with
    `user_recent_games` replacing the in-memory `missedEnds`, half-terminal
    repair. The #203 single-node crash phase. Uses `relates to` for #98.
+   Built as #230 (UUIDv7 ids, `State.Players`, no self-pairing), #232 (index
+   writes), #233 (`startGame`, adoption), #234 (AUTHENTICATE from the index,
+   `RepairIndex`), #236 (crash phase) and #237 (e2e restart check).
 
 **Stage 2 (after stage 1 ships and D2 to D5 are answered)**
 3. **#187, the claim event and the harness pieces.** Fail-closed unknown-event
@@ -465,3 +499,20 @@ clock credit after a store outage (#207).
 
 The periodic reconciliation of stale index rows and the shard count are left to
 G-E (§11).
+
+## 13. v0.4: drift corrections to the stage 1 build
+
+v0.4 changes no decision. It corrects stage 1 text that the build (#230 to
+#237) did differently, so this spec of record matches the code:
+
+- §4.2: `startGame` takes the time control and players instead of a `role`;
+  the join timer is armed by `deliverMatched`.
+- §4.3: index writes go through `IndexedStore.AppendIndexed` and
+  `RepairIndex`; `Append` and `AppendBatch` are unchanged. The plain-write
+  fallback on a deterministic index refusal, and `Server.SetIndex`, are added.
+- §4.3 "Recently ended": the consume-once rules as built (row deleted after a
+  live GAME_END or a RESYNC; at most 32 rows per login).
+- §4.4: the seat comes from the stream, not the index row (review N5 on #234);
+  the refusal and row-deletion rules of #234; the claim that a refused login
+  stops a second SEEK is removed (no such guard exists, #105).
+- §5: acceptance status. §7: the PRs that built step 2.
