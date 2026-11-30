@@ -389,7 +389,7 @@ creditable.
 **Incarnation.** The incarnation is the persisted counter above. GS-8 §4.1
 describes a random incarnation per process. This spec amends it, and
 `owner_incarnation` in `live_games` stores this counter as a decimal string.
-GS-8's `OwnerClaimed.gap_ms` (§6.4) is superseded by the service-record gaps.
+GS-8's `OwnerClaimed.gap_ms` (GS-8 §6.4, "Clocks" bullet) is superseded by the service-record gaps.
 
 **Switch.** Recording the lease and gaps is always on. **Applying** them is
 behind one cluster-level switch, `enabled_at_ms` in the lease. An operator

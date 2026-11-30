@@ -5,7 +5,7 @@
 | Spec ID | SPEC-S2-GAME-SERVER-GS8 (closes Q-GS2; amends GS-3 §3.5/§6, GS-6 §3.2/§3.4/§5/§6.3, GS-7 §3.5) |
 | Owner | S2 Real-time |
 | Status | DRAFT |
-| Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended) and built (#226, #230, #232, #233, #234, #236, #237). The owner decided D2 to D5 as recommended on 2026-12-01. Stage 2 is not built, and whether the first beta needs it is open. |
+| Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended) and built (#226, #230, #232, #233, #234, #236, #237). The owner decided D2 to D5 as recommended in the previous version of this spec on 2026-12-01; text since marked author-proposed is not part of that decision. Stage 2 is not built, and whether the first beta needs it is open. |
 | Version | 0.5 (v0.4 plus the owner's D2 to D5 decisions, §8) |
 | Last updated | 2026-12-01 |
 | Fixes (issues) | #98 (stage 1 restart half, stage 2 failover half), #173 (stage 2); #203 is their acceptance test |
@@ -496,7 +496,7 @@ The harness needs fake membership and partition injection first (plan step 3).
   rated play is off, and design the credit with #207 before stage 2. Alternative: land #207's credit first, so a restart
   never costs a player a game. Stage 1 ships earlier under the recommendation.
 
-**Needed before stage 2 code. DECIDED by the owner on 2026-12-01, all four as recommended.**
+**Needed before stage 2 code. DECIDED by the owner on 2026-12-01, all four as recommended.** "Recommended" means the recommendation in the previous version of this section. Text marked author-proposed was added afterwards and is not part of what the owner decided.
 - **D2. DECIDED.** Claim at every adoption, never at the opening. The
   alternative (a claim in every opening batch) makes every game need the claim
   event on a rollback, a one-way door at launch. The rollout needs a fail-closed rule for
@@ -523,8 +523,9 @@ The harness needs fake membership and partition injection first (plan step 3).
   not part of your original decision.
   A node loss costs up to the 6 s membership TTL, plus the 2 s poll, plus the
   5 to 10 s sweep of the owner index (§6.4), plus the adoption itself: up to
-  about 18 s before adoption starts (§6.4, failover target). At 200k live games every deploy would look like a
-  crash. These timings are proposals, not measurements (G-E).
+  about 18 s before adoption starts (§6.4, failover target). These timings are proposals, not measurements (G-E).
+  Author estimate, not part of the decision: at 200k live games every deploy
+  would look like a crash, which is why hand-off is preferred.
 
 These are the owner's decisions. Review by other streams is not recorded.
 
