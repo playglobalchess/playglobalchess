@@ -37,6 +37,7 @@ import (
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/engine"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/matchmaking"
+	"github.com/playglobalchess/playglobalchess/services/game-server/internal/service"
 	ddbstore "github.com/playglobalchess/playglobalchess/services/game-server/internal/store"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/transport"
 )
@@ -45,6 +46,8 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7733", "loopback host:port to listen on")
 	path := flag.String("path", "/ws", "WebSocket path")
 	dynamo := flag.String("dynamodb", "", "local DynamoDB endpoint for a durable store (empty: MemStore)")
+	outage := flag.Bool("outage-credit", false, "run the GS-9 service record (lease and gaps); the credit stays off unless -outage-enable")
+	outageEnable := flag.Bool("outage-enable", false, "with -outage-credit: turn the credit on from now (dev only; ABORT_OUTAGE has no rollback)")
 	flag.Parse()
 
 	oracle, err := engine.New()
@@ -74,9 +77,24 @@ func main() {
 	}
 	// Restart recovery (GS-8 section 4.4): start every live game in the index.
 	// It runs in the background so connections are served while it works.
+	var node *service.Node
+	if *outage {
+		// Serving starts only after the node has read the lease (GS-9 section 13,
+		// step 5); until then every decision would need a proof it cannot have.
+		node, err = startOutage(ctx, srv, store, "e2e", "e2e-1", idx.Shards, *outageEnable,
+			time.Minute, service.Config{}, func() { log.Fatal("e2e-server: superseded, stopping") })
+		if err != nil {
+			log.Fatalf("e2e-server: outage credit: %v", err)
+		}
+	}
 	go func() {
 		n, skipped, failed, err := srv.AdoptLive(ctx, 32)
 		log.Printf("e2e-server: adopted %d live games (%d already ended, %d failed to start): %v", n, skipped, failed, err)
+		// Ready only once every live game is built (GS-9 section 4): the next
+		// committed renewal then gives the node its proof.
+		if node != nil && err == nil && ctx.Err() == nil {
+			node.SetReady()
+		}
 	}()
 
 	mux := http.NewServeMux()
