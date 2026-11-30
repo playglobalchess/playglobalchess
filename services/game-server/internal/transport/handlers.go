@@ -170,12 +170,15 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 	}
 	mine := pendingSeek{poolID: seeker.PoolID, seekID: seeker.SeekID, st: st}
 	if old, had := s.swapPending(st.userID, mine); had {
-		s.cancelSeek(ctx, old)
+		_ = s.cancelSeek(old)
 	}
 	match, paired, err := s.mm.Seek(ctx, seeker)
 	if err != nil {
-		s.clearPending(st.userID, seeker.SeekID)
-		s.cancelSeek(ctx, mine) // it may have been enqueued before the error
+		// It may have been enqueued before the error. Keep the record if the
+		// cancel fails, so the next replacement or the close retries it.
+		if s.cancelSeek(mine) == nil {
+			s.clearPending(st.userID, seeker.SeekID)
+		}
 		s.send(ctx, c, errorMsg(codec.ECInternal, "seek failed"))
 		return true
 	}
@@ -184,14 +187,15 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 		// MATCHED (sent when a counter-seek pairs it; see below). If a newer SEEK
 		// replaced this one while it was being enqueued, withdraw it now.
 		if !s.isPending(st.userID, seeker.SeekID) {
-			s.cancelSeek(ctx, mine)
+			_ = s.cancelSeek(mine)
 		}
 		return true
 	}
-	s.clearMatched(match)
 	// Paired: this connection is one seat; the other seat's connection (if its
-	// owner is connected to THIS node) gets MATCHED too. Deliver to both.
+	// owner is connected to THIS node) gets MATCHED too. Deliver to both. The
+	// seats are bound (so the guard sees the game) BEFORE the records clear.
 	s.deliverMatched(ctx, c, st, match)
+	s.clearMatched(match)
 	return true
 }
 

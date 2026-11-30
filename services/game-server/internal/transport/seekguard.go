@@ -22,6 +22,10 @@ const engagedWindow = 15 * time.Second
 // where no request context is left.
 const cancelTimeout = 2 * time.Second
 
+// snapshotTimeout bounds one game's state read in the SEEK check, so a stuck
+// session cannot hold a SEEK for as long as its connection lives.
+const snapshotTimeout = 5 * time.Second
+
 // pendingSeek is a user's one waiting seek, and the connection that made it.
 type pendingSeek struct {
 	poolID string
@@ -66,8 +70,15 @@ func (s *Server) engagedGame(ctx context.Context, uid string) (string, bool, err
 		if !ok {
 			continue // the game ended or left this node
 		}
-		snap, err := sess.StateSnapshot(ctx)
+		rctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+		snap, err := sess.StateSnapshot(rctx)
+		cancel()
 		if err != nil {
+			select {
+			case <-sess.Closed():
+				continue // a stopped session is not a live game, even before its drop
+			default:
+			}
 			if _, still := s.reg.Get(gid); !still {
 				continue // dropped while we asked
 			}
@@ -106,20 +117,36 @@ func (s *Server) clearPending(uid, seekID string) {
 	}
 }
 
-// clearMatched drops the records of the seeks that made a match. A newer seek of
-// either player is left alone.
+// clearMatched drops the records of the users in a match. The seek that made the
+// match is already out of the pool. Any OTHER pending seek of a matched user (a
+// replacement that raced the pairing) is withdrawn too: the user now has a game,
+// and that seek could pair them into a second one.
 func (s *Server) clearMatched(m matchmaking.Match) {
-	for uid, seekID := range m.SeekIDs {
-		s.clearPending(uid, seekID)
+	for uid, matchedSeek := range m.SeekIDs {
+		s.userMu.Lock()
+		p, had := s.pendingSeeks[uid]
+		if had {
+			delete(s.pendingSeeks, uid)
+		}
+		s.userMu.Unlock()
+		if had && p.seekID != matchedSeek {
+			_ = s.cancelSeek(p)
+		}
 	}
 }
 
-// cancelSeek withdraws one seek from the pool. A failure is logged, not fatal:
+// cancelSeek withdraws one seek from the pool on its own bounded context, never
+// the caller's: a request context ends when the connection closes, which is
+// exactly when a cancel must still go through. A failure is logged and returned;
 // the seek then lapses with its pool TTL, and a self-pair is impossible (#227).
-func (s *Server) cancelSeek(ctx context.Context, p pendingSeek) {
-	if err := s.mm.CancelSeek(ctx, p.poolID, p.seekID); err != nil {
+func (s *Server) cancelSeek(p pendingSeek) error {
+	ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
+	defer cancel()
+	err := s.mm.CancelSeek(ctx, p.poolID, p.seekID)
+	if err != nil {
 		log.Printf("transport: cancel seek %s: %v", p.seekID, err)
 	}
+	return err
 }
 
 // cancelPendingOf withdraws the user's pending seek when this connection made it
@@ -139,7 +166,6 @@ func (s *Server) cancelPendingOf(st *connState) {
 	if !ok {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
-	defer cancel()
-	s.cancelSeek(ctx, p)
+	// Off the close path: an unreachable pool must not hold the socket open.
+	go func() { _ = s.cancelSeek(p) }()
 }
