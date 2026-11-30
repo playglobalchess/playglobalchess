@@ -164,6 +164,9 @@ func (s *Server) restoreNotice(ctx context.Context) {
 			snap, err := sess.StateSnapshot(sctx)
 			scancel()
 			if err != nil {
+				if s.noticeSkipped != nil {
+					s.noticeSkipped(gid)
+				}
 				continue // gone or stuck: its own ticker and the client's RESYNC cover it
 			}
 			s.broadcastState(ctx, gid, snap)

@@ -306,3 +306,118 @@ func TestAPauseShorterThanOnePollIsNotAnnounced(t *testing.T) {
 		t.Fatalf("%d notices for a pause shorter than one poll", n)
 	}
 }
+
+// holdLogin makes the login of user stop right after its connection registered
+// (before its pause notice) until release is called.
+func holdLogin(h *harness, user string) (reached <-chan struct{}, release func()) {
+	r, gate := make(chan struct{}), make(chan struct{})
+	h.srv.afterRegister = func(uid string) {
+		if uid == user {
+			close(r)
+			<-gate
+		}
+	}
+	return r, func() { close(gate) }
+}
+
+func waitReached(t *testing.T, reached <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-reached:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the login never reached the hold point")
+	}
+}
+
+// Review of #255, login racing the pause flip: a connection that registered
+// before the watcher announced the pause hears it from the watcher and may hear
+// it again from its own login. Never anything but paused:true.
+func TestALoginRacingThePauseOnlyEverHearsPaused(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	fastNotice(h)
+	svc := h.withProof(true)
+	reached, release := holdLogin(h, "late")
+	late := authed(t, h, "late")
+	waitReached(t, reached)
+	svc.lapse()
+	waitStatus(t, late, 1, "the watcher's announcement on a registered connection")
+	release()
+	time.Sleep(100 * time.Millisecond)
+	got := statuses(t, late)
+	if len(got) < 1 || len(got) > 2 {
+		t.Fatalf("statuses = %+v, want one or two paused:true", got)
+	}
+	for _, s := range got {
+		if !s.Paused {
+			t.Fatalf("statuses = %+v: a paused:false in a pause", got)
+		}
+	}
+}
+
+// Review of #255, login racing the restoration flip: a connection that
+// registered during a pause and is still between register and its own notice
+// when the service comes back must never hear paused:true after paused:false.
+func TestALoginRacingTheRestorationNeverHearsPausedAfterResumed(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	fastNotice(h)
+	svc := h.withProof(true)
+	ctx := context.Background()
+	ca, _, _, _, _ := pair(t, h, ctx, "alice", "bob")
+	svc.lapse()
+	waitStatus(t, ca, 1, "the pause notice")
+	reached, release := holdLogin(h, "late")
+	late := authed(t, h, "late")
+	waitReached(t, reached)
+	svc.restore()
+	waitStatus(t, ca, 2, "paused:false")
+	waitStatus(t, late, 1, "paused:false on the held connection")
+	release()
+	time.Sleep(100 * time.Millisecond)
+	resumed := false
+	for _, s := range statuses(t, late) {
+		if !s.Paused {
+			resumed = true
+		} else if resumed {
+			t.Fatalf("statuses = %+v: paused:true after paused:false", statuses(t, late))
+		}
+	}
+	if !resumed {
+		t.Fatal("the held connection never heard paused:false")
+	}
+}
+
+// Review of #255: a registered session that cannot give its STATE (here its
+// actor has stopped) is skipped; the other games and paused:false still go out.
+func TestARestorationSkipsAGameWhoseStateCannotBeRead(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	fastNotice(h)
+	svc := h.withProof(true)
+	ctx := context.Background()
+	ca, _, gameA, _, _ := pair(t, h, ctx, "a1", "b1")
+	cc, _, _, _, _ := pair(t, h, ctx, "a2", "b2")
+	svc.lapse()
+	waitStatus(t, ca, 1, "the pause notice")
+	skipped := make(chan string, 4)
+	h.srv.noticeSkipped = func(gid string) { skipped <- gid }
+	h.srv.reg.mu.Lock()
+	h.srv.reg.sessions[gameA].cancel() // stop the actor; the entry stays registered
+	h.srv.reg.mu.Unlock()
+	statesBefore := count(t, cc, codec.SMState)
+	svc.restore()
+	select {
+	case gid := <-skipped:
+		if gid != gameA {
+			t.Fatalf("skipped %s, want %s", gid, gameA)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("the stopped game was never skipped")
+	}
+	waitStatus(t, ca, 2, "paused:false despite the skipped game")
+	waitStatus(t, cc, 2, "paused:false on the other game")
+	if n := count(t, cc, codec.SMState); n != statesBefore+1 {
+		t.Fatalf("the healthy game got %d STATEs, want %d", n, statesBefore+1)
+	}
+}

@@ -58,7 +58,12 @@ type Server struct {
 	// noticeAfterPass (tests only) runs after each pass of a restoration's STATE
 	// pushes. noticeBudget bounds the pushes (0: defaultNoticeBudget).
 	noticeAfterPass func(pass int)
-	noticeBudget    time.Duration
+	// noticeSkipped (tests only) runs when a restoration skips a game whose STATE
+	// could not be read. afterRegister (tests only) runs in authenticate right after
+	// the connection registered, before its pause notice.
+	noticeSkipped func(gameID string)
+	afterRegister func(uid string)
+	noticeBudget  time.Duration
 	// setServiceOnce makes SetService a once-only call.
 	setServiceOnce sync.Once
 
@@ -323,6 +328,9 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 	}
 	// During a pause the connection learns it before anything else (GS-9 section
 	// 7): paused:true goes out ahead of its STATE.
+	if s.afterRegister != nil {
+		s.afterRegister(uid)
+	}
 	s.noticeOnAuth(ctx, c)
 	// Reconnection (Option A): §4A has no client resync frame, so on a successful
 	// AUTHENTICATE the server itself restores any live game this user is seated
