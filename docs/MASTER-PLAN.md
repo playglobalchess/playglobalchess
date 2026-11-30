@@ -971,6 +971,39 @@ exemption. Does NOT change any frame body, the envelope, the event set or the
 event envelope. Does NOT decide the clock rules (GS-9 sections 5 to 8) or the
 client's pending-move behaviour beyond the exemption (GS-9 section 7).
 
+## ADR-21 (new) · Game-server peer link — **DECIDED by the owner (2026-12-01, GS-8 D4), limited to remote seats. Review by S2, S6, PE and the architecture group is not recorded.**
+
+> Driven by SPEC-S2-GAME-SERVER-GS8 (`docs/specs/S2-realtime/GAME-SERVER-GS8-OWNERSHIP-ROUTING.md`)
+> section 6.5. Decided is not implemented: no stage 2 code exists, and stage 2 is
+> built only after the owner decides the first beta's shape.
+
+**Context.** With more than one game-server node, a player's connection (the edge)
+is usually on a different node from the game's owner: with N nodes, (N-1)/N of
+seats are remote. Frames and commands for those seats must cross between nodes.
+The plan already says "gRPC internal" (the services table and the transport row) but no decision covers game-server to game-server traffic. ADR-15 rejects a network
+hop on the move path for the codec and the engine. This hop is a different one, and
+it is recorded here so the scope is explicit. ADR-15 calls a gRPC hop on the per-move path backwards for the codec and engine because those run in-process at tens of ns. Here the hop replaces nothing in-process: with several nodes a remote seat's move has to cross between nodes anyway, and the only alternative is a broker, which adds a hop.
+
+**Decision.** Nodes connect to each other with direct, mutually authenticated (mechanism chosen at build) gRPC
+streams, used only for traffic that serves remote seats: `Attach` and `Detach`, frames
+pushed from the owner to a seat's edge, and the edge's commands forwarded to the
+owner. Node-to-node calls that are not about a remote seat (the §6.4 check that
+an owner runs a game, the pairing node's MATCHED push to the seeker's edge, §6.5) are not
+decided here and need their own record. Each
+stream is keepalive-checked and has a bounded queue, so a slow peer never blocks a
+session actor. The budget below is a proposal and not decided: p99 under 5 ms for one traversal of
+the link, so a remote move spends up to 10 ms of the 150 ms p99 ack budget
+(a sum of budgets, which is neither a measured p99 nor a bound). G-E
+measures it, same-zone and cross-zone separately.
+
+**Alternatives.** A broker between nodes: one more hop and one more failure point on
+the move path, which is the reasoning ADR-15 applied to the codec and engine.
+
+**What this does NOT decide.** gRPC or any sidecar for the codec or engine (ADR-15
+stands); a service mesh; a hosting platform or cloud product; cross-region links;
+which load balancer fronts the nodes. If G-E measures the hop above its budget,
+this ADR is reopened.
+
 ### ADR summary
 
 
@@ -996,6 +1029,7 @@ client's pending-move behaviour beyond the exemption (GS-9 section 7).
 | ADR-18 | new | §4A protocol v1.2 — MOVE_ACCEPTED carries `uci` + broadcast to BOTH seats; mutates a frozen frame (safe pre-first-client) | **DECIDED** | S2 + S4 + Architecture |
 | ADR-19 | new | §4A protocol v1.3 — takeback consent + draw decline (additive events/messages), `ClockStarted`, full resync STATE (mutates STATE/MATCHED, safe pre-first-client), no-MOVE-resend and drop-undecodable client rules | **DECIDED** | S2 + S4 + S6 + PE + Architecture |
 | ADR-20 | new | §4A protocol v1.4 — outage abort and pause notice: termination `0x0B`, `SERVER_BUSY` `0x07`, `SERVICE_STATUS 0x8B`, one MOVE-resend exemption | **DECIDED (owner); other streams' review not recorded** | S2 + S4 + S5 + S6 + PE + Architecture |
+| ADR-21 | new | Game-server peer link: direct gRPC streams between nodes, remote seats only (GS-8 D4) | **DECIDED (owner); other streams' review not recorded** | S2 + S6 + PE + Architecture |
 
 
 ---
@@ -1144,6 +1178,7 @@ Concrete numbers so load tests (G-E) and capacity planning have a target. **Thes
 | Matchmaking seek → matched (populated pool) | 2 s | 8 s | 30 s |
 | Page/API read (p99) | — | 200 ms | 500 ms |
 | Clock drift accumulated over a game | — | 50 ms | 100 ms |
+| Node-loss failover, p99 per game within one node-loss event, server side only (relates to NFR-2 and NFR-7 more than NFR-1): node death to the game accepting commands again, with the claim committed and STATE pushed to the seats attached then; a client reconnect is not counted (**set by the owner 2026-12-01; architecture-group ratification not recorded**) | — | 20 s | — |
 
 ## IX.2 Capacity budget (NFR-3) — launch target
 | Dimension | Launch target | Design headroom |

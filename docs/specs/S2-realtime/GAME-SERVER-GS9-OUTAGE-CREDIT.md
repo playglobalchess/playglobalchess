@@ -378,7 +378,7 @@ suspect gap.
    When adoption completes, the next renewal sets `Ready = true`, publishes the
    proof, and then closes `Restored()` (section 7 gives the order). An adoption
    that runs longer than T aborts every live game, like any gap. This supersedes
-   the `OwnerClaimed.gap_ms` credit of GS-8 (§6.4, line 353) for stage 1; stage 2
+   the `OwnerClaimed.gap_ms` credit of GS-8 (§6.4) for stage 1; stage 2
    must scope it by owner (section 12).
 
 **First deploy of this build.** Live games exist and no lease does. The
@@ -389,7 +389,7 @@ creditable.
 **Incarnation.** The incarnation is the persisted counter above. GS-8 §4.1
 describes a random incarnation per process. This spec amends it, and
 `owner_incarnation` in `live_games` stores this counter as a decimal string.
-GS-8's `OwnerClaimed.gap_ms` (§6.4) is superseded by the service-record gaps.
+GS-8's `OwnerClaimed.gap_ms` (GS-8 §6.4, "Clocks" bullet) is superseded by the service-record gaps.
 
 **Switch.** Recording the lease and gaps is always on. **Applying** them is
 behind one cluster-level switch, `enabled_at_ms` in the lease. An operator
