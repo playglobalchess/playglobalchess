@@ -268,11 +268,21 @@ Step 3b (the wake jitter and the abort token bucket) is not built yet.
 - `MoveOutcome.Voided` is set for `CmdMove`, and `handleMove` broadcasts
   GAME_END for it. A rebuilt session ends a voided game inside `NewSession`
   (its `CmdStartClock` runs the rule), with or without a proof.
-- **The wire cannot carry `0x0B` yet.** The codec refuses to encode GAME_END
-  for it ("malformed payload"), so until step 4 a voided game is ended in the
-  store and dropped, and the server logs a dropped message instead of sending
-  GAME_END. This is harmless while the switch is off and is why step 4 must ship
-  before step 5. The tests check the stored ending, not the frame.
+- **Neither the store nor the wire can carry `0x0B` yet (review of #250).** The
+  Rust codec's `Termination` enum stops at `0x0A`. `store.Store.item` encodes
+  every event through `codec.EncodeEvent`, which refuses `0x0B`, so the real
+  store cannot persist `GameEnded{0x0B}`; only `MemStore` can. With the switch
+  on and the real store, the abort write would fail, the game could never end,
+  and a login of its players would be refused. The codec also refuses `0x0B` on
+  GAME_END and STATE, so even a stored ending could not be sent, and an older
+  build that reads such a stream fails `knownTermination` and deletes the live
+  row. This is dormant while the switch is off. **The codec bump (step 4) is a
+  hard prerequisite of step 5.** `TestTheCodecCannotYetEncodeAbortOutage`
+  (`store`) pins the refusal and must be flipped when step 4 lands.
+- **History is cut off.** `Session.proofAt` passes `LongRealStartMs` only when
+  it is at or after `enabled_at_ms`. A gap that began before the switch, or one
+  straddling it, never voids a game (the straddling case errs toward not
+  aborting).
 - The `CmdFinishHalfTerminal` exemption has no test of its own, because
   `outageAbortDue` already refuses a half-terminal or a terminal last move.
 

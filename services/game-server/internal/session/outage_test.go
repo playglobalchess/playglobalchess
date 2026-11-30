@@ -101,3 +101,22 @@ func TestTheOutageRuleNeedsTheSwitch(t *testing.T) {
 		t.Fatalf("%+v %v", out, err)
 	}
 }
+
+// A long gap that began before the switch was turned on never voids a game.
+func TestAGapBeforeTheSwitchDoesNotVoid(t *testing.T) {
+	fc := &fakeClock{t: time.Unix(1_700_000_000, 0)}
+	svc := newFakeSvc(fc, true)
+	s, cancel := runWith(t, openingStore(t), svc, fc.now)
+	defer cancel()
+	ctx := context.Background()
+	if out, err := s.SubmitMove(ctx, 0, 1, "e2e4", 0); err != nil || !out.Accepted {
+		t.Fatalf("%+v %v", out, err)
+	}
+	// The fake reports EnabledAtMs 1; put the gap before a later switch time.
+	svc.mu.Lock()
+	svc.long, svc.enabledAt = 5_000, 10_000
+	svc.mu.Unlock()
+	if out, err := s.SubmitMove(ctx, 1, 2, "e7e5", 0); err != nil || !out.Accepted || out.Voided {
+		t.Fatalf("a gap before the switch voided the game: %+v %v", out, err)
+	}
+}

@@ -64,6 +64,15 @@ func TestOutageAbortDueConditions(t *testing.T) {
 		{"created after the gap started", live.s, Proof{Required: true, LongRealStartMs: 1_000, CreatedMs: 2_000}, false},
 		{"v4 id, any gap", live.s, Proof{Required: true, LongRealStartMs: 1, CreatedMs: 0}, true},
 	}
+	matched := &sim{t: t, o: newFakeOracle(), opts: baseOpts(), s: initialState(), now: 5_000}
+	matched.apply(evCreated(false, "blitz-5+3", "startpos"), nil)
+	matched.apply(evJoined(0), nil)
+	cases = append(cases, struct {
+		name string
+		s    State
+		p    Proof
+		want bool
+	}{"matched, not yet live", matched.s, voiding, true})
 	h := live.s
 	seat := uint8(0)
 	h.HalfTerminal = &seat
