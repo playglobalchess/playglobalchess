@@ -656,8 +656,8 @@ state of §6.4, and the clock anchor. The inline TS shape types and
 >   just been played. `last_move_uci` stays in the body for clients that show a
 >   last-move highlight; a highlight can read it without touching the announcement.
 > - **The clock anchor is `running_seat` plus the local ARRIVAL time, not
->   `server_t`** (#112, WEB-F01 §3.3). The web client sends no `PING`, so it has
->   no offset to map `server_t`, and `MOVE_ACCEPTED` carries none; the display
+>   `server_t`** (#112, WEB-F01 §3.3). The web client's `PING` is only a heartbeat
+>   (#110) and builds no offset to map `server_t`, and `MOVE_ACCEPTED` carries none; the display
 >   is at most one network latency generous and every server frame corrects it.
 >   A client that does ping may use `server_t` as specified above.
 

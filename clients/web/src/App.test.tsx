@@ -28,6 +28,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { App } from "./App";
 import { ErrorCode, type ServerMsg } from "./codec/messages";
 import type { SocketLike } from "./net/GameSocket";
+import { sb } from "./test/stateBody";
 
 const enc = new TextEncoder();
 
@@ -42,7 +43,9 @@ class FakeSocket implements SocketLike {
     this.onclose?.();
   }
   push(msg: ServerMsg): void {
-    this.onmessage?.({ data: enc.encode(JSON.stringify(msg)).buffer });
+    this.onmessage?.({
+      data: enc.encode(JSON.stringify(msg, (_k, v: unknown) => (typeof v === "bigint" ? { $big: v.toString() } : v))).buffer,
+    });
   }
 }
 
@@ -88,6 +91,56 @@ describe("App", () => {
     const btn = [...container.querySelectorAll("button")].find((b) => b.textContent === "Enter a new token")!;
     act(() => btn.click());
     expect(container.querySelector("input")).not.toBeNull(); // back at the token form
+    vi.useRealTimers();
+  });
+
+  const matched: ServerMsg = {
+    Matched: {
+      game_id: "g1",
+      seat_idx: 0,
+      opponent: "bob",
+      start_state: sb("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0, [300000, 300000]),
+    },
+  };
+
+  function mountInGame(): { fakes: FakeSocket[]; text: () => string } {
+    const fakes: FakeSocket[] = [];
+    const factory = (): SocketLike => {
+      const f = new FakeSocket();
+      fakes.push(f);
+      return f;
+    };
+    container = document.createElement("div");
+    root = createRoot(container);
+    act(() => {
+      root!.render(<App factory={factory} />);
+    });
+    act(() => setInput(container!.querySelector("input")!, "tok"));
+    act(() => container!.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    act(() => {
+      fakes[0]!.onopen?.();
+      fakes[0]!.push(matched);
+    });
+    return { fakes, text: () => [...container!.querySelectorAll('[role="status"]')].map((e) => e.textContent).join("|") };
+  }
+
+  it("#110: a socket drop in a live game shows the connection notice, not just 'in game'", () => {
+    vi.useFakeTimers();
+    const { fakes, text } = mountInGame();
+    expect(text()).toContain("Game in progress");
+    expect(text()).not.toContain("Server problem");
+    act(() => fakes[0]!.close());
+    expect(text()).toContain("Server problem, clocks paused.");
+    vi.useRealTimers();
+  });
+
+  it("#110: a silent socket (no PONG) is dropped and reconnected, and the notice shows meanwhile", () => {
+    vi.useFakeTimers();
+    const { fakes, text } = mountInGame();
+    act(() => vi.advanceTimersByTime(10_000 + 5_000)); // PING, then the PONG deadline
+    expect(text()).toContain("Server problem, clocks paused.");
+    act(() => vi.advanceTimersByTime(10_000)); // backoff (max 10 s with jitter)
+    expect(fakes.length).toBe(2);
     vi.useRealTimers();
   });
 });

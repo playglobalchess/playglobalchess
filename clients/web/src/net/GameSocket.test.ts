@@ -409,6 +409,90 @@ describe("GameSocket (fake socket, real codec)", () => {
     });
   });
 
+  describe("heartbeat (#110)", () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+    const pings = (f: FakeSocket): number =>
+      f.sent.map((_b, i) => f.decodeSent(i)).filter((m) => "Ping" in m).length;
+    const pong = (f: FakeSocket): void => f.feed({ Pong: { t: 1n, server_t: 2n } });
+    function make(): GameSocket {
+      return new GameSocket({
+        url: "ws://test", token: "t", onServerMsg: (m) => received.push(m),
+        factory: () => { const f = new FakeSocket(); fakes.push(f); return f; },
+        backoffMs: 500, random: () => 1, pingIntervalMs: 10_000, pongTimeoutMs: 5_000,
+      });
+    }
+
+    it("sends PING every interval and keeps the socket while PONGs arrive", () => {
+      sock = make();
+      sock.connect();
+      fakes[0]!.open();
+      for (let i = 1; i <= 3; i++) {
+        vi.advanceTimersByTime(10_000);
+        expect(pings(fakes[0]!)).toBe(i);
+        pong(fakes[0]!);
+      }
+      vi.advanceTimersByTime(4_999);
+      expect(fakes.length).toBe(1);
+      expect(fakes[0]!.closed).toBe(false);
+    });
+
+    it("a missed PONG closes the socket and reconnects within interval + timeout + backoff", () => {
+      const statuses: string[] = [];
+      sock = new GameSocket({
+        url: "ws://test", token: "t", onServerMsg: () => {},
+        onStatus: (s) => statuses.push(s),
+        factory: () => { const f = new FakeSocket(); fakes.push(f); return f; },
+        backoffMs: 500, random: () => 1, pingIntervalMs: 10_000, pongTimeoutMs: 5_000,
+      });
+      sock.connect();
+      fakes[0]!.open();
+      vi.advanceTimersByTime(10_000); // PING sent, no PONG
+      expect(pings(fakes[0]!)).toBe(1);
+      vi.advanceTimersByTime(4_999);
+      expect(fakes[0]!.closed).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(fakes[0]!.closed).toBe(true);
+      expect(statuses.at(-1)).toBe("disconnected");
+      expect(fakes.length).toBe(1);
+      vi.advanceTimersByTime(500);
+      expect(fakes.length).toBe(2); // reconnected
+      fakes[1]!.open();
+      expect("Authenticate" in fakes[1]!.decodeSent(0)).toBe(true);
+    });
+
+    it("a late PONG after the timeout is ignored and a superseded socket never reconnects twice", () => {
+      sock = make();
+      sock.connect();
+      fakes[0]!.open();
+      vi.advanceTimersByTime(15_000);
+      pong(fakes[0]!); // old socket was detached
+      vi.advanceTimersByTime(60_000);
+      expect(fakes.length).toBe(2);
+    });
+
+    it("close() stops the heartbeat", () => {
+      sock = make();
+      sock.connect();
+      fakes[0]!.open();
+      sock.close();
+      vi.advanceTimersByTime(60_000);
+      expect(pings(fakes[0]!)).toBe(0);
+      expect(fakes.length).toBe(1);
+    });
+
+    it("no PING timer runs on a socket that dropped on its own", () => {
+      sock = make();
+      sock.connect();
+      fakes[0]!.open();
+      fakes[0]!.onclose?.();
+      vi.advanceTimersByTime(500); // reconnect socket created but not yet open
+      vi.advanceTimersByTime(60_000);
+      expect(pings(fakes[0]!)).toBe(0);
+      expect(pings(fakes[1]!)).toBe(0);
+    });
+  });
+
   // --- regressions for bugs the real-server e2e surfaced (fake-socket masked) ---
 
   it("seek() BEFORE open does not throw and sends exactly ONE Seek after open", () => {

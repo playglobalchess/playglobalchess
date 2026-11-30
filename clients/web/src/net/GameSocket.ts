@@ -55,6 +55,10 @@ export interface GameSocketOptions {
   /** A connection that stayed open at least this long (ms, default 10000) counts
    * as healthy, so the next drop starts the backoff over. */
   stableMs?: number;
+  /** PING every this many ms while open (default 10000). */
+  pingIntervalMs?: number;
+  /** A PING with no PONG after this many ms means the link is dead (default 5000). */
+  pongTimeoutMs?: number;
 }
 
 export type ConnStatus = "connecting" | "connected" | "disconnected" | "closed";
@@ -88,6 +92,9 @@ export class GameSocket {
   private attempt = 0;
   /** When the current socket opened (Date.now), for the stable-connection reset. */
   private openedAt = 0;
+  /** Heartbeat: the repeating PING timer and the deadline for the PONG in flight. */
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pongTimer: ReturnType<typeof setTimeout> | null = null;
   /** True between onopen and the next (re)open/close — gates direct sends. */
   private isOpen = false;
   /** Frames requested before the socket was OPEN; flushed in order on open. A
@@ -108,6 +115,7 @@ export class GameSocket {
       this.detach(this.sock);
       this.sock = null;
     }
+    this.stopHeartbeat();
     this.closedByUs = false;
     this.open();
   }
@@ -138,6 +146,7 @@ export class GameSocket {
       this.isOpen = true;
       this.openedAt = Date.now();
       this.status("connected");
+      this.startHeartbeat(sock);
       // First frame MUST be AUTHENTICATE (§3.1). The server auto-pushes STATE
       // for any live game this user is seated in (reconnect resync, Option A).
       this.sendMsg({ Authenticate: { token: this.opts.token } });
@@ -175,6 +184,7 @@ export class GameSocket {
         console.warn("GameSocket: ignoring undecodable frame", err);
         return;
       }
+      if ("Pong" in msg) this.clearPongTimer();
       // Only a frame that proves a healthy session resets the backoff (S3, #109).
       // An ERROR is what a rejecting server sends just before it closes, so it
       // must never reset it.
@@ -211,6 +221,7 @@ export class GameSocket {
       ) {
         this.safeDispatch(msg);
         this.closedByUs = true;
+        this.stopHeartbeat();
         if (this.timer != null) clearTimeout(this.timer);
         this.status("closed");
         this.sock?.close();
@@ -222,6 +233,7 @@ export class GameSocket {
     sock.onclose = () => {
       if (sock !== this.sock) return; // a superseded socket closing — ignore (B1)
       this.isOpen = false;
+      this.stopHeartbeat();
       if (this.closedByUs) {
         this.status("closed");
         return;
@@ -236,6 +248,51 @@ export class GameSocket {
     sock.onerror = () => {
       // onclose follows; reconnect is driven there. Nothing to do here.
     };
+  }
+
+  /** PING every pingIntervalMs while open. A PONG must come back within
+   * pongTimeoutMs, or the link is treated as dead (#110): a half-open TCP
+   * connection (sleep, NAT timeout) never fires onclose by itself. PONG is the
+   * health proof, not just any frame. */
+  private startHeartbeat(sock: SocketLike): void {
+    this.stopHeartbeat();
+    this.pingTimer = setInterval(() => {
+      if (sock !== this.sock || !this.isOpen) return;
+      // Arm the deadline before sending, so an immediate PONG clears it.
+      if (this.pongTimer == null) {
+        this.pongTimer = setTimeout(() => this.linkDead(sock), this.opts.pongTimeoutMs ?? 5000);
+      }
+      // t is the client's monotonic ms (PROTOCOL.md PING).
+      this.ping(BigInt(Math.round(performance.now())));
+    }, this.opts.pingIntervalMs ?? 10_000);
+  }
+
+  private clearPongTimer(): void {
+    if (this.pongTimer != null) clearTimeout(this.pongTimer);
+    this.pongTimer = null;
+  }
+
+  private stopHeartbeat(): void {
+    if (this.pingTimer != null) clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    this.clearPongTimer();
+  }
+
+  /** No PONG in time: drop the socket without waiting for its close handshake
+   * (a dead link may never complete it) and go through the normal reconnect. */
+  private linkDead(sock: SocketLike): void {
+    if (sock !== this.sock || this.closedByUs) return;
+    this.stopHeartbeat();
+    this.detach(sock);
+    try {
+      sock.close();
+    } catch {
+      // already dead; the reconnect below replaces it
+    }
+    this.isOpen = false;
+    this.openedAt = 0; // a link that stopped answering was not a stable connection
+    this.status("disconnected");
+    this.scheduleReconnect();
   }
 
   /** Dispatch to the reducer callback, isolating a throwing callback from the read loop. */
@@ -320,6 +377,7 @@ export class GameSocket {
   /** Close the socket deliberately (no reconnect). */
   close(): void {
     this.closedByUs = true;
+    this.stopHeartbeat();
     if (this.timer != null) clearTimeout(this.timer);
     this.sock?.close();
   }

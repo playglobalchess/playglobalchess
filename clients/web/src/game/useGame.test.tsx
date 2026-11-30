@@ -68,6 +68,10 @@ class FakeSocket implements SocketLike {
       throw new Error("refused");
     }
     this.sent.push(new Uint8Array(data));
+    // A healthy server answers the heartbeat (#110), so tests that wait long on
+    // fake timers do not have the link dropped as dead.
+    const msg = decodeClientFrame(new Uint8Array(data));
+    if ("Ping" in msg) this.push({ Pong: { t: msg.Ping.t, server_t: 0n } });
   }
   close(): void {
     this.closed = true;

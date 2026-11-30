@@ -134,8 +134,8 @@ The client sends `rated:false` because the product offers no rated game yet; it 
   once (a reject, or a duplicate or gap `MOVE_ACCEPTED` that makes the pending
   move moot, restarts it from its anchor); `GAME_END` freezes both. The
   anchor is the local monotonic time a frame ARRIVES, not `server_t`: the client
-  sends no `PING`, so it has no offset to map `server_t`, and `MOVE_ACCEPTED`
-  carries none. The display is therefore up to one network latency generous,
+  uses `PING`/`PONG` only as a heartbeat (§3.4) and does not map `server_t`
+  with it, and `MOVE_ACCEPTED` carries none. The display is therefore up to one network latency generous,
   and every server frame corrects it. The clock keeps ticking while
   disconnected, because the server keeps charging that time (GS6 §3.4); the
   reconnect `STATE` resyncs it. The running clock is marked by a visible ▶ and
@@ -187,6 +187,14 @@ stayed open at least 10 s; an `ERROR` frame never resets it. `ERROR{UNAUTHENTICA
 is terminal like `UNSUPPORTED_VERSION`: the client stops reconnecting, shows
 "Your token was rejected" and an "Enter a new token" button that returns to the
 token form.
+
+Heartbeat (#110): while a socket is open the client sends `PING{t}` every 10 s.
+If no `PONG` arrives within 5 s of a `PING`, the link is treated as dead: the
+socket is dropped without waiting for its close handshake and the normal
+reconnect (above) runs, so a half-open connection is noticed within 15 s. Only
+a `PONG` clears the deadline. While the connection is down in a game, §3.6
+applies (clocks paused, the screen says so, the move is held). The intervals are
+a client choice; the server sets no heartbeat interval yet (GS-6 §3.5, #104).
 
 ### 3.5 Accessibility & i18n
 
@@ -252,7 +260,7 @@ never holds a command: with no fresh proof it answers `MOVE_REJECTED{SERVER_BUSY
 | Case | Behavior |
 |---|---|
 | MOVE_REJECTED after optimistic apply | revert to the pre-move position; show the reason (ILLEGAL/STALE_PLY/…). |
-| Socket drops mid-game | auto-reconnect + re-AUTH → STATE resync; board rebuilt from the fold. |
+| Socket drops mid-game | auto-reconnect + re-AUTH → STATE resync; board rebuilt from the fold. A silent (half-open) link is detected by the heartbeat within 15 s (§3.4); the connection-down notice is §3.6. |
 | ERROR{UNAUTHENTICATED} | terminal (§3.4): no reconnect; show "token rejected" and a way back to the token form. |
 | ERROR{UNSUPPORTED_VERSION} | the client's protocol major mismatches the server; show a "please refresh" and close (§4A ver rule). |
 | DRAW_OFFERED while an offer UI is already shown | idempotent — show one accept/decline affordance. |
