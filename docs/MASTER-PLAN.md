@@ -920,6 +920,57 @@ TS mirror, vectors), then the session decide/evolve refactor and transport
 changes, then the web reducer. Also unblocks S4 #111 and #112 (the protocol half
 lands here).
 
+## ADR-20 (new) · §4A protocol v1.4 — outage abort and the pause notice: termination `0x0B`, `SERVER_BUSY` (reason and error `0x07`), `SERVICE_STATUS 0x8B`, and one MOVE-resend exemption · **DECIDED by the owner (2026-11-27, with GS-9 v0.8). Review by S2, S4, S5, S6, PE and the architecture group is not recorded.**
+
+> Amends the frozen SPEC-S2-PROTOCOL §4A and §5. Driven by SPEC-S2-GAME-SERVER-GS9
+> (`docs/specs/S2-realtime/GAME-SERVER-GS9-OUTAGE-CREDIT.md`), which closes #207.
+> Per PROTOCOL §4.2 a post-G-D wire change is a new protocol version. The owner
+> decided the four changes below on 2026-11-27 and approved them in GS-9 section
+> 12. The other streams have not recorded a review, so this ADR does not say they
+> approved it; that review is open and must be recorded before the codec merges.
+> Decided is not implemented: the shipped codec is v1.3.
+
+**Context.** GS-9 credits players for time the server could not serve and aborts a
+game when a real gap lasts longer than T (2 minutes). Four things in it need the
+wire. A voided game must end with its own reason, because rating and the
+client's message depend on it. A command the server cannot decide must be refused
+as "not applied", not as a failure. A client must learn that the clocks are
+paused. And a client that held a move during a pause must be allowed to send it
+again, which today's rule forbids.
+
+**Decision.** §4A v1.4 (major `ver` stays `0x01`):
+
+*Termination, additive.* `0x0B ABORT_OUTAGE` joins the §4A.5 enum. It is written
+only after `Aborted{SystemActor}` with an all-draw result vector (GS-9 section 8).
+
+*Reject reason and error code, additive.* `MOVE_REJECTED.reason 0x07 SERVER_BUSY`
+and `ERROR.code 0x07 SERVER_BUSY`. `SERVER_BUSY` is returned before any write and
+only for a command that would otherwise have been applied, so it guarantees "not
+applied".
+
+*Server message, additive.* `0x8B SERVICE_STATUS{paused:bool, since_ms:u64}`,
+inserted **before `Error`** in the Rust and Go enums, as ADR-17 and ADR-19 did.
+`Error`'s serde variant index therefore moves from 10 to 11. Its wire code `0x8F`
+does not change.
+
+*Client rule, one exemption.* A client MUST NOT retransmit a `MOVE` it has already
+sent (ADR-19). New exemption: a client that holds a move it knows was **not
+applied** may send it again. Those cases are a move never written to the socket,
+and a move refused with `SERVER_BUSY`. After a send that got no reply it must not
+resend (the move may have landed): it reads the STATE of the reconnect.
+
+**Why this is safe now** (the ADR-18 test). No client is deployed and no
+production game data exists. An old client drops `0x8B` under ADR-19 rule (b)
+and still decodes everything else. An old *server* reading a stream that ends
+`0x0B` fails closed in the fold (`knownTermination`), so after a game has ended
+`0x0B` there is no rollback to a build that does not know it. The rollout order
+is: server with the switch off, then the codec and every client, then the switch.
+
+**Scope / boundary.** Pins only the four wire changes and the one client
+exemption. Does NOT change any frame body, the envelope, the event set or the
+event envelope. Does NOT decide the clock rules (GS-9 sections 5 to 8) or the
+client's pending-move behaviour beyond the exemption (GS-9 section 7).
+
 ### ADR summary
 
 
@@ -944,6 +995,8 @@ lands here).
 | ADR-17 | new | §4A protocol v1.1 — additive RESYNC (C 0x0A) + DRAW_OFFERED (S 0x87); no existing code moves | **DECIDED** | S2 + Architecture |
 | ADR-18 | new | §4A protocol v1.2 — MOVE_ACCEPTED carries `uci` + broadcast to BOTH seats; mutates a frozen frame (safe pre-first-client) | **DECIDED** | S2 + S4 + Architecture |
 | ADR-19 | new | §4A protocol v1.3 — takeback consent + draw decline (additive events/messages), `ClockStarted`, full resync STATE (mutates STATE/MATCHED, safe pre-first-client), no-MOVE-resend and drop-undecodable client rules | **DECIDED** | S2 + S4 + S6 + PE + Architecture |
+| ADR-20 | new | §4A protocol v1.4 — outage abort and pause notice: termination `0x0B`, `SERVER_BUSY` `0x07`, `SERVICE_STATUS 0x8B`, one MOVE-resend exemption | **DECIDED (owner); other streams' review not recorded** | S2 + S4 + S5 + S6 + PE + Architecture |
+
 
 ---
 
