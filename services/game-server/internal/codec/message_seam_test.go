@@ -117,8 +117,8 @@ func TestServerSeamFromSharedCorpus(t *testing.T) {
 			servers++
 		}
 	}
-	if servers < 20 { // v1.4: 20 server vectors (14 through v1.3, 6 added by ADR-20)
-		t.Fatalf("expected >=20 server vectors, got %d", servers)
+	if servers != 20 { // v1.4: 20 server vectors (14 through v1.3, 6 added by ADR-20)
+		t.Fatalf("expected 20 server vectors, got %d", servers)
 	}
 
 	for name, msg := range corpusServerMsgs() {

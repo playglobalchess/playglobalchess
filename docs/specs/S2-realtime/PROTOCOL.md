@@ -234,7 +234,7 @@ ERROR          code:enum8(§4A.7), msg:str
 ### 4A.5 `termination` enum (GAME_END) — u8, frozen
 | 0x01 MATE | 0x02 RESIGN | 0x03 FLAG(timeout) | 0x04 ABORT | 0x05 DRAW_AGREE | 0x06 STALEMATE | 0x07 REPETITION | 0x08 FIFTYMOVE | 0x09 INSUFFICIENT | 0x0A TIMEOUT_VS_INSUFFICIENT | 0x0B ABORT_OUTAGE (v1.4) |
 
-`ABORT_OUTAGE` (v1.4, ADR-20): a long service outage voided the game; the result vector is all draws and the game is unrated. It is valid in `GAME_END`, in an ended `STATE`, and in the persisted `GameEnded` event.
+`ABORT_OUTAGE` (v1.4, ADR-20): a long service outage voided the game; the result vector is all draws and the game is unrated. It is valid in `GAME_END`, in an ended `STATE`, and in the persisted `GameEnded` event. The codec accepts any result vector with it; the all-draws rule is enforced by the server's fold, not on the wire.
 
 (Matches `Game.termination` enum in SPEC-S3-DATA-MODEL §3.4.)
 
