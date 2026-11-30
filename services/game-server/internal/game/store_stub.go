@@ -26,6 +26,8 @@ type MemStore struct {
 	failAppend error
 	// index is the live-game index (store_index.go); lazily created.
 	index *memIndex
+	// leases is the GS-9 service record (store_lease.go); lazily created.
+	leases map[string]*memLease
 }
 
 // NewMemStore returns an empty in-memory store.

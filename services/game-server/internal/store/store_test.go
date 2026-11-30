@@ -98,11 +98,23 @@ func (f *fakeDynamo) TransactWriteItems(ctx context.Context, in *dynamodb.Transa
 			if _, ok := f.items[k]; !ok {
 				fail(i)
 			}
+		case ti.Update != nil && *ti.Update.TableName == tableName:
+			if !f.stageLease(ti.Update, staged) {
+				fail(i)
+			}
 		case ti.Put != nil && *ti.Put.TableName == tableName:
 			p := ti.Put
 			sid := p.Item["stream_id"].(*ddbtypes.AttributeValueMemberS).Value
 			seq := p.Item["seq"].(*ddbtypes.AttributeValueMemberN).Value
 			k := key(sid, seq)
+			if p.ConditionExpression != nil && *p.ConditionExpression == gapCond {
+				if f.gapEndsLater(p, staged[k]) {
+					fail(i)
+					continue
+				}
+				staged[k] = p.Item
+				continue
+			}
 			_, inStore := f.items[k]
 			_, inStaged := staged[k]
 			if p.ConditionExpression != nil && *p.ConditionExpression == "attribute_not_exists(seq)" && (inStore || inStaged) {

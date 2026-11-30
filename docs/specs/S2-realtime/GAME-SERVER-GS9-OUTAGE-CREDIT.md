@@ -150,6 +150,29 @@ The in-memory store (`game/store_stub.go`) and the in-process DynamoDB fake
 (`store/fake_index_test.go`) get the same three methods, and the contract
 suite runs against both and against DynamoDB Local in CI.
 
+**As built (build step 1a).** The methods are the interface `game.LeaseStore`
+(`game/lease.go`), implemented by `store.Store` (`store/lease.go`) and `MemStore`
+(`game/store_lease.go`), so `store.Store` and the `service` package share no
+import cycle. Differences from the sketch above:
+- Each method takes the cluster id (`ReadLease(ctx, cluster)`), so a store holds
+  no cluster state.
+- It adds `SeedLease` (the first-deploy seeding command's store call: a `Put`
+  with `attribute_not_exists(seq)`, incarnation 0, nonce `seed`) and
+  `SetLeaseEnabled` (the switch: an `Update` with `attribute_exists(seq)`, sent as a
+  one-item transaction because `DynamoAPI` has no `UpdateItem`).
+- `Renew` takes the expected incarnation and nonce and the ones to write, so one
+  call serves a renewal and a claim. Its condition is `incarnation = :pi AND
+  nonce = :pn AND renewed_ms < :t2`. The gap's end must equal the lease's new
+  `renewed_ms`, and a node id is required. A failed condition is
+  `ErrLeaseCondition`; any other error may have committed.
+- Every attribute name in the expressions is aliased, and the fake
+  (`store/fake_lease_test.go`) interprets only those exact expression texts and
+  panics on any other.
+- Reachability: the gap condition `attribute_not_exists(seq) OR end_ms < :t2`
+  cannot fail through `Renew` alone, because the lease condition already forces a
+  `t2` above any stored gap's end. It guards a stored gap that ends after its
+  lease, and its tests plant that state.
+
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =
 1.5 s**. Let `lastAck` be the stamp of the last renewal known to have
