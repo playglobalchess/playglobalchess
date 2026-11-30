@@ -60,12 +60,14 @@ type Server struct {
 	// userMu guards the user-keyed state below. It is never held across a send,
 	// a store call or an engine call.
 	userMu sync.Mutex
-	// userConns maps an authenticated user id to their current connection. Bound
+	// userConns maps an authenticated user id to all of their connections on this
+	// node, at most maxConnsPerUser (fanout.go; a slice is never changed in place,
+	// so a sender may range over one it took under userMu). Bound
 	// at AUTHENTICATE (before SEEK), so when a LATER seeker pairs with an
 	// already-waiting one, the pairing handler can reach the waiting seeker's
 	// connection by its user id (match.Players) to deliver MATCHED -- the waiting
 	// seeker's own handler already returned (enqueued) and will not run again.
-	userConns map[string]Conn
+	userConns map[string][]Conn
 	// userGames maps a user id to the live games they are seated in (populated at
 	// MATCHED). On reconnect (a fresh AUTHENTICATE for the same user) the server
 	// consults this to push STATE and rebind the seat -- reconnection is
@@ -105,7 +107,7 @@ func NewServer(auth Authenticator, mm *matchmaking.Matchmaker, reg *Registry) *S
 		mm:            mm,
 		reg:           reg,
 		now:           time.Now,
-		userConns:     make(map[string]Conn),
+		userConns:     make(map[string][]Conn),
 		userGames:     make(map[string]map[string]uint8),
 		pendingSeeks:  make(map[string]pendingSeek),
 		matching:      make(map[string]int),
@@ -209,6 +211,10 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 		return false
 	}
 	st.userID = uid
+	if s.connsFull(uid) {
+		s.send(ctx, c, errorMsg(codec.ECRateLimited, "too many connections"))
+		return false
+	}
 	// With the index on, the user's games come from it (GS-8 4.4). Read it
 	// (one connection's view: a game paired for this user on another of their
 	// connections while this lookup runs reaches that connection, not this one)
@@ -224,15 +230,20 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 			return false
 		}
 	}
-	register := func() {
-		// Register this connection as the user's current one (used by MATCHED
-		// delivery to reach an already-waiting seeker, and by reconnect rebinding).
-		s.userMu.Lock()
-		s.userConns[uid] = c
-		s.userMu.Unlock()
+	// Register this connection among the user's (used by MATCHED delivery to
+	// reach an already-waiting seeker, and by reconnect rebinding). All of a
+	// user's connections receive their frames (fan-out, Q-MM8), up to
+	// maxConnsPerUser; past it the login is refused. The early check above
+	// spares the lookups and binds; this one is the atomic one.
+	register := func() bool {
+		if s.registerConn(uid, c) {
+			return true
+		}
+		s.send(ctx, c, errorMsg(codec.ECRateLimited, "too many connections"))
+		return false
 	}
-	if !indexed {
-		register()
+	if !indexed && !register() {
+		return false
 	}
 	// Reconnection (Option A): §4A has no client resync frame, so on a successful
 	// AUTHENTICATE the server itself restores any live game this user is seated
@@ -244,9 +255,11 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 			s.send(ctx, c, errorMsg(codec.ECInternal, "could not restore your game, reconnect"))
 			return false // not registered; bound only in the one case resyncFromIndex names
 		}
-		// Registered only once the login succeeded, so a refused login never
-		// replaces (and then, on teardown, removes) a healthy other connection.
-		register()
+		// Registered only once the login succeeded, so a refused login is never
+		// sent a frame meant for a user's working connection.
+		if !register() {
+			return false // seats it bound are cleared by its teardown
+		}
 	} else {
 		s.resyncUser(ctx, c, st)
 	}
@@ -340,9 +353,11 @@ func (s *Server) seatOf(c Conn, gameID string) (uint8, bool) {
 	sh.mu.Lock()
 	defer sh.mu.Unlock()
 	if e := sh.games[gameID]; e != nil {
-		for seat, cc := range e.conns {
-			if cc == c {
-				return seat, true
+		for seat, list := range e.conns {
+			for _, cc := range list {
+				if cc == c {
+					return seat, true
+				}
 			}
 		}
 	}
@@ -380,24 +395,12 @@ func (s *Server) bindLocked(c Conn, uid, gameID string, seat uint8, markJoined, 
 	}
 	s.userGames[uid][gameID] = seat
 	e := sh.entryLocked(gameID)
-	e.conns[seat] = c
+	e.conns[seat] = addConn(e.conns[seat], c)
 	e.users[seat] = uid
 	if markJoined {
 		e.markJoinedLocked()
 	}
 	return true
-}
-
-// connFor returns the connection seated at (gameID, seat), if any.
-func (s *Server) connFor(gameID string, seat uint8) (Conn, bool) {
-	sh := s.gt.shard(gameID)
-	sh.mu.Lock()
-	defer sh.mu.Unlock()
-	if e := sh.games[gameID]; e != nil {
-		c, ok := e.conns[seat]
-		return c, ok
-	}
-	return nil, false
 }
 
 // unbindAll removes this connection's bindings on teardown. The game persists in
@@ -410,8 +413,10 @@ func (s *Server) unbindAll(st *connState, c Conn) {
 	var games map[string]uint8
 	s.userMu.Lock()
 	if st.userID != "" {
-		if s.userConns[st.userID] == c {
+		if rest := removeConn(s.userConns[st.userID], c); len(rest) == 0 {
 			delete(s.userConns, st.userID)
+		} else {
+			s.userConns[st.userID] = rest
 		}
 		games = make(map[string]uint8, len(s.userGames[st.userID]))
 		for gid, seat := range s.userGames[st.userID] {
@@ -422,8 +427,12 @@ func (s *Server) unbindAll(st *connState, c Conn) {
 	for gid, seat := range games {
 		sh := s.gt.shard(gid)
 		sh.mu.Lock()
-		if e := sh.games[gid]; e != nil && e.conns[seat] == c {
-			delete(e.conns, seat)
+		if e := sh.games[gid]; e != nil {
+			if rest := removeConn(e.conns[seat], c); len(rest) == 0 {
+				delete(e.conns, seat)
+			} else {
+				e.conns[seat] = rest
+			}
 		}
 		sh.mu.Unlock()
 	}

@@ -18,7 +18,7 @@ const gameShardCount = 64
 
 // gameEntry is one game's transport state.
 type gameEntry struct {
-	conns map[uint8]Conn   // seat -> the connection seated there
+	conns map[uint8][]Conn // seat -> the connections seated there (fan-out, Q-MM8)
 	users map[uint8]string // seat -> user id, bound at MATCHED, kept until dropGame
 	// joined is closed the FIRST time any seat binds a connection, so the join
 	// timeout can tell "a seat joined" (even if it later disconnected) from
@@ -52,7 +52,7 @@ func (sh *gameShard) entryLocked(gameID string) *gameEntry {
 		if sh.games == nil {
 			sh.games = make(map[string]*gameEntry)
 		}
-		e = &gameEntry{conns: make(map[uint8]Conn, 2), users: make(map[uint8]string, 2)}
+		e = &gameEntry{conns: make(map[uint8][]Conn, 2), users: make(map[uint8]string, 2)}
 		sh.games[gameID] = e
 	}
 	return e

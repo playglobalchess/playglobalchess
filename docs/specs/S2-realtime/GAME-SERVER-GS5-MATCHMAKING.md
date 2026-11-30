@@ -247,7 +247,8 @@ yet; a distinct code belongs to the protocol bump (#130).
   `matchmaking/matchmaking.go:137`, and the memory pool).
 
 **Rated and second connections.** Same rule for rated and unrated (Q-MM7). A SEEK
-is judged per user, never per connection; connection fan-out is Q-MM8.
+is judged per user, never per connection. Every connection of the user receives
+the user's frames (Q-MM8, built; below).
 
 **Scope.** Live (clocked, real-time) formats only. Daily play and simuls need many
 concurrent games per user and are out of scope until built (#178).
@@ -385,6 +386,23 @@ pool and on Redis (CI). (6) No game seats one user twice with both seeks live.
   (`LobbySocket` `JoinSeek` -> `tellLobbyUsers`), in its own PR after the #105
   build.** Closing the older connection is rejected: the web client reconnects
   after any server close except UNSUPPORTED_VERSION (`GameSocket.ts` `onclose`,
-  `scheduleReconnect`), so two tabs would close each other in turn. Until the
-  fan-out PR, behaviour is unchanged: the newest connection wins `userConns`, and
-  the older stays connected but receives no frames for new games.
+  `scheduleReconnect`), so two tabs would close each other in turn. **Built in
+  the fan-out PR:**
+  - `userConns` and each seat in a game's `conns` hold a list of connections
+    (`transport/fanout.go`). MATCHED goes to, and binds, every connection of each
+    player; so do MOVE_ACCEPTED, draw and takeback notices to the opponent,
+    STATE after a takeback, and GAME_END. A MOVE or ending from any seated
+    connection is accepted; a duplicate is re-acknowledged by ply as before.
+  - A login mid-game adds its connection to the seat. It no longer replaces the
+    older one; a closing connection removes only itself.
+  - **Connection bound, a decision made here and open to change: at most
+    `maxConnsPerUser` (8) connections per user.** Each frame is written once per
+    connection, so an unbounded count multiplies server work by what a client
+    chooses to open. The newest login past the bound is refused with
+    RATE_LIMITED ("too many connections") and closed; the open ones are
+    untouched. Closing the oldest instead was rejected for the reason above (the
+    web client reconnects, so tabs would close each other in turn).
+  - Limits: a draw offer or takeback proposal is sent to the opponent's
+    connections only, so the proposer's other tabs learn of it from the next STATE
+    (RESYNC). A missed ending found at login is shown on the logging-in
+    connection only. A connection on another node is not reached (GS-8 stage 2).

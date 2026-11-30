@@ -124,7 +124,7 @@ func TestFailedIndexLookupRefusesTheConnection(t *testing.T) {
 		defer c.mu.Unlock()
 		return c.closed
 	})
-	if _, ok := h.srv.userConn("carol"); ok {
+	if len(h.srv.userConnsOf("carol")) != 0 {
 		t.Fatal("a refused login registered the connection")
 	}
 }

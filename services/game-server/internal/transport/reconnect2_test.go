@@ -114,7 +114,7 @@ func TestRefusedLoginKeepsTheOtherConnection(t *testing.T) {
 		defer c2.mu.Unlock()
 		return c2.closed
 	})
-	if _, ok := h.srv.userConn("frank"); !ok {
+	if len(h.srv.userConnsOf("frank")) == 0 {
 		t.Fatal("a refused login removed the user's healthy connection")
 	}
 }

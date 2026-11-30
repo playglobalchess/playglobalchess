@@ -80,7 +80,11 @@ func TestRefusedLoginKeepsTheOtherConnectionSeated(t *testing.T) {
 		defer c2.mu.Unlock()
 		return c2.closed
 	})
-	cc, ok := h.srv.connFor(gid, seatA)
+	var cc Conn
+	ok := false
+	if cs := h.srv.connsFor(gid, seatA); len(cs) == 1 {
+		cc, ok = cs[0], true
+	}
 	if pc, wrapped := cc.(*pumpedConn); wrapped {
 		cc = pc.Conn
 	}
