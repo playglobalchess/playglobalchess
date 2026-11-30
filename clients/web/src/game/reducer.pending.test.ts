@@ -290,3 +290,22 @@ describe("review fixes (PR 4)", () => {
     expect(releasable(s)).toBe(true);
   });
 });
+
+describe("a move made between the reconnect and its STATE", () => {
+  it("is held, then released by the matching STATE", () => {
+    let s = conn(conn(playing(), "disconnected"), "connected");
+    s = move(s);
+    expect(s.pendingMove?.held).toBe(true);
+    expect(releasable(s)).toBe(false);
+    s = server(s, startState());
+    expect(s.pendingMove).not.toBeNull();
+    expect(s.awaitingState).toBe(false);
+    expect(releasable(s)).toBe(true);
+  });
+
+  it("is discarded when the STATE shows the same ply but a different position", () => {
+    let s = move(conn(conn(playing(), "disconnected"), "connected"));
+    s = server(s, stateMsg("rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 1", 1));
+    expect(s.pendingMove).toBeNull();
+  });
+});

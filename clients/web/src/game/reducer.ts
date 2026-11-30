@@ -89,6 +89,9 @@ export interface GameState {
   /** While paused or disconnected: the local monotonic time the clocks froze, or
    * null. displayClocks counts no time after it. Display only. */
   frozenAt: number | null;
+  /** A reconnect happened in a game and no STATE has arrived since: a move made
+   * now is held, because nothing yet says where the game stands (WEB-F01 3.6). */
+  awaitingState: boolean;
   /** A pending draw offer FROM the opponent (DRAW_OFFERED), awaiting our accept/decline. */
   drawOffer: DrawOffer | null;
   /** Our own draw offer is pending (GS-7 §6.4). */
@@ -135,6 +138,7 @@ export const initialState: GameState = {
   connected: true,
   paused: false,
   frozenAt: null,
+  awaitingState: false,
   drawOffer: null,
   myDrawOffered: false,
   myLastDrawOfferPly: null,
@@ -196,6 +200,7 @@ export function reduce(state: GameState, action: Action): GameState {
       const connected = action.status === "connected";
       if (connected === state.connected) return state;
       let next: GameState = { ...state, connected };
+      if (connected && state.phase === "playing" && state.gameId != null) next.awaitingState = true;
       if (!connected) {
         // The status belongs to the connection: a new one starts with none.
         next.paused = false;
@@ -272,7 +277,7 @@ export function reduce(state: GameState, action: Action): GameState {
           sent: false,
           // Made while the server is paused or the connection is down: shown, not
           // sent, and released only by a STATE that matches (WEB-F01 section 3.6).
-          held: state.paused || !state.connected,
+          held: state.paused || !state.connected || state.awaitingState,
           busy: 0,
           retryOk: false,
         },
@@ -552,6 +557,7 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
         clocks: kept != null ? displayClocks({ clocks: b.clocks, clockRun: runFromBody(b, at) }, at) : s.state.clocks.slice(),
         clockRun: ended || kept != null ? null : runFromBody(b, at),
         pendingMove: kept,
+        awaitingState: false,
         needsResync: false,
         resyncAttempts: 0,
         // A fresh authoritative STATE means the connection is healthy again, so

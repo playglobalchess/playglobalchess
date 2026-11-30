@@ -221,9 +221,10 @@ never holds a command: with no fresh proof it answers `MOVE_REJECTED{SERVER_BUSY
   but the UI stays on "Finding an opponent" (as it did for the interim reply).
   The clock re-anchors at `paused:false`, so it can run up to the restoration's
   pacing window ahead of the server until the next STATE.
-  A move made in the moment between the socket's `connected` status and the
-  reconnect's STATE is written at once, with no position check; `ply_expected`
-  rejects it unless the same ply recurred (a takeback), which is a known narrow gap.
+  A move made between the socket's `connected` status and the reconnect's STATE is
+  held (`awaitingState`, cleared by a STATE or a new match) and checked like any
+  held move. If that STATE never comes (`UNKNOWN_GAME` is swallowed on a quiet
+  resync), the move stays held until the next STATE or `paused:false`.
   A SERVER_BUSY whose ply is not the move's ply is ignored. A held move whose pause
   ends with no STATE since it was made asks for a STATE. A move the socket refuses to
   write is treated as busy and retried. A STATE that keeps the move leaves our
