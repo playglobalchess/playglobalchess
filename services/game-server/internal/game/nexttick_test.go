@@ -22,7 +22,7 @@ func TestNextTickMsIsExact(t *testing.T) {
 	}
 	exact := func(t *testing.T, m *sim) {
 		t.Helper()
-		at, ok := NextTickMs(m.s, m.opts)
+		at, ok := NextTickMs(m.s, m.opts, nil)
 		if !ok {
 			t.Fatal("no deadline for a live game")
 		}
@@ -56,10 +56,10 @@ func TestNextTickMsIsExact(t *testing.T) {
 		m.playTo(2)
 		m.move(290_000) // white is down to about 13 s
 		m.move(1_000)   // black hands the clock back to white
-		before, _ := NextTickMs(m.s, m.opts)
+		before, _ := NextTickMs(m.s, m.opts, nil)
 		exact(t, m)
 		m.move(1_000) // white moves: black, with far more time, runs
-		after, _ := NextTickMs(m.s, m.opts)
+		after, _ := NextTickMs(m.s, m.opts, nil)
 		if after <= before {
 			t.Fatalf("deadline did not move with the running seat: %d -> %d", before, after)
 		}
@@ -69,7 +69,7 @@ func TestNextTickMsIsExact(t *testing.T) {
 		m := newSim(t, false)
 		m.playTo(2)
 		m.do(CmdResign{By: 0}, 1_000)
-		if _, ok := NextTickMs(m.s, m.opts); ok {
+		if _, ok := NextTickMs(m.s, m.opts, nil); ok {
 			t.Fatal("an ended game has a deadline")
 		}
 	})

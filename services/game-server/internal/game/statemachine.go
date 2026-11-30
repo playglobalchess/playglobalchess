@@ -189,22 +189,27 @@ func (s State) RunningSeat() int {
 }
 
 // ElapsedMs is the side to move's think time at nowMs: integer epoch ms since
-// LastChangeTS, never negative; 0 before the clock has started (§3.5).
-func (s State) ElapsedMs(nowMs uint64) int64 {
+// LastChangeTS less the time the cluster could not prove it was serving (g,
+// GS-9 section 5), never negative; 0 before the clock has started (§3.5).
+func (s State) ElapsedMs(nowMs uint64, g Gaps) int64 {
 	if !s.ClockStartedSet || nowMs <= s.LastChangeTS {
 		return 0
 	}
-	return int64(nowMs - s.LastChangeTS)
+	e := int64(nowMs-s.LastChangeTS) - g.Overlap(s.LastChangeTS, nowMs)
+	if e < 0 {
+		return 0
+	}
+	return e
 }
 
 // ClocksAt returns every seat's remaining ms charged up to nowMs: the running
 // seat is charged its elapsed think (after the per-move delay), floored at 0;
 // increment is not granted (that happens only on a completed move). STATE
 // carries these values with server_t = nowMs (§7.4, #123).
-func (s State) ClocksAt(nowMs uint64, tc clock.TimeControl) []int64 {
+func (s State) ClocksAt(nowMs uint64, tc clock.TimeControl, g Gaps) []int64 {
 	out := append([]int64(nil), s.Clock.RemainingMs...)
 	if seat := s.RunningSeat(); seat != NoSeat && seat < len(out) {
-		charged := s.ElapsedMs(nowMs) - tc.PerMoveMs
+		charged := s.ElapsedMs(nowMs, g) - tc.PerMoveMs
 		if charged > 0 {
 			out[seat] -= charged
 		}
