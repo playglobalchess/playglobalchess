@@ -173,30 +173,66 @@ func TestAProofThatLapsesDuringAConflictRetryNeverWrites(t *testing.T) {
 	}
 }
 
-func TestAStateWithNoProofShowsTheClockFrozenAtTheLastProof(t *testing.T) {
+// frozenSession plays two moves, advances 10 s and returns the session, the
+// service and the clock; no STATE has been read yet.
+func frozenSession(t *testing.T) (*Session, *fakeSvc, *fakeClock, func()) {
+	t.Helper()
 	fc := &fakeClock{t: time.Unix(1_700_000_000, 0)}
-	store := openingStore(t)
 	svc := newFakeSvc(fc, true)
-	s, cancel := runWith(t, store, svc, fc.now)
-	defer cancel()
-	ctx := context.Background()
+	s, cancel := runWith(t, openingStore(t), svc, fc.now)
 	for i, u := range []string{"e2e4", "e7e5"} {
-		s.SubmitMove(ctx, uint8(i), uint32(i+1), u, 0)
+		s.SubmitMove(context.Background(), uint8(i), uint32(i+1), u, 0)
 	}
 	fc.add(10 * time.Second)
-	live, _ := s.StateSnapshot(ctx)
+	return s, svc, fc, cancel
+}
+
+// lapse removes the proof; its last renewal is `ago` before the session clock.
+func lapse(svc *fakeSvc, fc *fakeClock, ago time.Duration) {
 	svc.mu.Lock()
-	svc.ready = false // no proof now; RenewedMs is the (fake) present, so freeze at 3 s ago
+	svc.ready = false
+	svc.fc = &fakeClock{t: fc.now().Add(-ago)}
 	svc.mu.Unlock()
-	svc.mu.Lock()
-	svc.fc = &fakeClock{t: fc.now().Add(-3 * time.Second)}
-	svc.mu.Unlock()
+}
+
+func TestAStateWithNoProofShowsTheClockFrozenAtTheLastProof(t *testing.T) {
+	s, svc, fc, cancel := frozenSession(t)
+	defer cancel()
+	ctx := context.Background()
+	lapse(svc, fc, 3*time.Second)
 	frozen, _ := s.StateSnapshot(ctx)
-	if !frozen.ServerT.Before(live.ServerT) || live.ServerT.Sub(frozen.ServerT) != 3*time.Second {
-		t.Fatalf("server_t %v, want 3 s before %v", frozen.ServerT, live.ServerT)
+	if want := fc.now().Add(-3 * time.Second); !frozen.ServerT.Equal(want) {
+		t.Fatalf("server_t %v, want %v (the last proof)", frozen.ServerT, want)
 	}
-	if frozen.RemainingMs[0] <= live.RemainingMs[0] {
-		t.Fatalf("white's clock %d, want more than the running one %d", frozen.RemainingMs[0], live.RemainingMs[0])
+}
+
+// S2 (review): ServerT never moves backward between two STATEs, so a client
+// that treats it as monotonic is safe and the running clock never rises.
+func TestFrozenServerTNeverMovesBackward(t *testing.T) {
+	s, svc, fc, cancel := frozenSession(t)
+	defer cancel()
+	ctx := context.Background()
+	live, _ := s.StateSnapshot(ctx)
+	lapse(svc, fc, 3*time.Second)
+	frozen, _ := s.StateSnapshot(ctx)
+	if frozen.ServerT.Before(live.ServerT) {
+		t.Fatalf("server_t went back from %v to %v", live.ServerT, frozen.ServerT)
+	}
+	if frozen.RemainingMs[0] > live.RemainingMs[0] {
+		t.Fatalf("the running clock rose from %d to %d", live.RemainingMs[0], frozen.RemainingMs[0])
+	}
+}
+
+// S2 (review): a proof older than the last change cannot put ServerT before it,
+// which would show the mover an uncharged clock.
+func TestFrozenServerTIsNeverBeforeTheLastChange(t *testing.T) {
+	s, svc, fc, cancel := frozenSession(t)
+	defer cancel()
+	ctx := context.Background()
+	lapse(svc, fc, 10*time.Second+400*time.Millisecond) // renewed before the last move
+	st, _ := s.StateSnapshot(ctx)
+	if got, floor := st.ServerT.UnixMilli(), int64(st.LastChangeTS); got < floor {
+		t.Fatalf("server_t %d is before the last change %d", got, floor)
 	}
 }
 

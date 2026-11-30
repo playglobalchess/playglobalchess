@@ -13,6 +13,7 @@ import (
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/codec"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/service"
+	"github.com/playglobalchess/playglobalchess/services/game-server/internal/session"
 )
 
 // fakeProof is a session.ProofSource whose proof the test controls.
@@ -56,6 +57,14 @@ func (f *fakeProof) restore() {
 	f.restored = make(chan struct{})
 	f.mu.Unlock()
 	close(old)
+}
+
+// restoreQuiet makes the proof fresh again WITHOUT closing Restored(): a
+// restoration whose wake the ticker never saw.
+func (f *fakeProof) restoreQuiet() {
+	f.mu.Lock()
+	f.ready = true
+	f.mu.Unlock()
 }
 
 func (h *harness) withProof(ready bool) *fakeProof {
@@ -210,4 +219,65 @@ func TestARestorationStartsTheClockOfAGameBuiltWithoutOne(t *testing.T) {
 	}
 	svc.restore()
 	waitUntil(t, 2*time.Second, "the restoration to start the clock", started)
+}
+
+// openClocklessGame stores a live game and starts it while the proof is lapsed.
+func openClocklessGame(t *testing.T, h *harness) *session.Session {
+	t.Helper()
+	ctx := context.Background()
+	gameID, err := game.NewGameID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid := game.StreamIDFor(gameID)
+	for i, ev := range []game.Event{
+		{Type: game.EvGameCreated, GameCreated: &game.GameCreated{
+			PoolID: "tiny", Seats: []game.Seat{{SeatIdx: 0, Color: 0}, {SeatIdx: 1, Color: 1}},
+			StartFEN: "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", TimeControl: "custom-80+0",
+		}},
+		{Type: game.EvPlayerJoined, PlayerJoined: &game.PlayerJoined{SeatIdx: 0, UserID: "alice"}},
+		{Type: game.EvPlayerJoined, PlayerJoined: &game.PlayerJoined{SeatIdx: 1, UserID: "bob"}},
+	} {
+		if err := h.store.Append(ctx, sid, uint32(i), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sess, err := h.srv.startGame(ctx, gameID, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sess
+}
+
+// B1 (review): a restoration whose wake was missed must not strand a game
+// without a clock. The ticker retries the start on its own timer.
+func TestAMissedRestorationStillStartsTheClock(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	h.useRealClock()
+	h.srv.flagInterval = 100 * time.Millisecond
+	svc := h.withProof(false)
+	sess := openClocklessGame(t, h)
+	if !sess.NextTick().NoClock {
+		t.Fatal("the session should report a live game with no clock")
+	}
+	svc.restoreQuiet()
+	waitUntil(t, 3*time.Second, "the timer to start the clock", func() bool {
+		snap, err := sess.StateSnapshot(context.Background())
+		return err == nil && snap.ClockStartedSet
+	})
+}
+
+// S4 (review): a typed nil service is the switch being off, not a panic.
+func TestATypedNilServiceIsTheSwitchOff(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	var n *fakeProof
+	h.srv.SetService(n)
+	if h.srv.reg.service != nil {
+		t.Fatal("a typed nil service was kept")
+	}
+	if h.srv.proofLapsed() || h.srv.restored() != nil {
+		t.Fatal("the switch should be off")
+	}
 }

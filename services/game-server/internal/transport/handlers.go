@@ -347,7 +347,16 @@ func (s *Server) armFlagTicker(gameID string) {
 			// through it (GS-9 section 6). Nil with the switch off.
 			r := s.restored()
 			wait, armed := time.Duration(0), true
-			switch tk := sess.NextTick(); {
+			tk := sess.NextTick()
+			if tk.NoClock && retryAt.IsZero() {
+				// A live game with no clock (built while the proof was lapsed):
+				// try to start it on every pass, so a restoration that landed
+				// before r was taken, or a failed start, cannot strand it. The
+				// timer below is the fallback, so this is one try per interval.
+				s.ensureClock(sess, gameID)
+				tk = sess.NextTick()
+			}
+			switch {
 			case !retryAt.IsZero():
 				wait = time.Until(retryAt)
 			case tk.Ended:
@@ -355,6 +364,8 @@ func (s *Server) armFlagTicker(gameID string) {
 				wait = iv
 			case tk.Due:
 				wait = time.UnixMilli(int64(tk.AtMs)).Sub(s.now())
+			case tk.NoClock:
+				wait = iv // still no clock: retry in one interval, never sleep unarmed
 			default:
 				armed = false // no clock can run out: sleep until a wake
 			}
@@ -393,9 +404,11 @@ func (s *Server) armFlagTicker(gameID string) {
 				if _, ok := s.reg.Get(gameID); !ok {
 					return
 				}
-				ectx, ecancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
-				_ = sess.EnsureClockStarted(ectx)
-				ecancel()
+				// A wake does not move a scheduled backoff or repair (retryAt).
+				if !retryAt.IsZero() && time.Now().Before(retryAt) {
+					continue
+				}
+				s.ensureClock(sess, gameID)
 			case <-t.C:
 			}
 			if _, ok := s.reg.Get(gameID); !ok {
@@ -1004,4 +1017,14 @@ func opponentUser(match matchmaking.Match, seat uint8) string {
 		}
 	}
 	return ""
+}
+
+// ensureClock starts the clock of a game built without proof. ErrNoProof is an
+// outcome and is not logged; any other error is, so a failing store is visible.
+func (s *Server) ensureClock(sess *session.Session, gameID string) {
+	ctx, cancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
+	defer cancel()
+	if err := sess.EnsureClockStarted(ctx); err != nil && !errors.Is(err, game.ErrNoProof) && s.reg.rootCtx.Err() == nil {
+		log.Printf("transport: starting the clock of %s failed: %v", gameID, err)
+	}
 }

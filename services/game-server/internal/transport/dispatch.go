@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"log"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -136,12 +137,15 @@ func (s *Server) SetIndex(cfg game.IndexConfig) error {
 	return nil
 }
 
-// SetRatedEnabled turns rated SEEKs on or off (#179). It is off after
-// NewServer. It is safe to call at any time (atomic); a change applies to the
-// next SEEK. Nothing in production enables it until G-B and G-C are green.
 // SetService hands the server the GS-9 service record. Nil (the default) means
-// the switch is off and nothing changes. Call before serving.
-func (s *Server) SetService(src session.ProofSource) { s.reg.service = src }
+// the switch is off and nothing changes. A typed nil pointer is treated as nil.
+// Call before serving.
+func (s *Server) SetService(src session.ProofSource) {
+	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Ptr && v.IsNil() {
+		src = nil
+	}
+	s.reg.service = src
+}
 
 // restored returns the service's restoration channel, or a nil channel (which
 // never fires in a select) when the switch is off.
@@ -163,6 +167,9 @@ func (s *Server) proofLapsed() bool {
 	return snap != nil && snap.Enabled && !snap.Fresh(s.reg.clockNow().UnixMilli(), src.StaleMs())
 }
 
+// SetRatedEnabled turns rated SEEKs on or off (#179). It is off after
+// NewServer. It is safe to call at any time (atomic); a change applies to the
+// next SEEK. Nothing in production enables it until G-B and G-C are green.
 func (s *Server) SetRatedEnabled(on bool) { s.ratedEnabled.Store(on) }
 
 // conn-local state for one authenticated connection.

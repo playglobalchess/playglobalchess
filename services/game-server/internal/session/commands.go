@@ -43,7 +43,18 @@ func (s *Session) snapshot() Snapshot {
 			// No proof: a STATE sent during an unrecorded gap shows the clock
 			// frozen at the last proof (GS-9 section 5).
 			now = time.UnixMilli(snap.RenewedMs)
+			// ServerT never moves backward between STATEs, and never before the
+			// last change (the mover's clock would then show uncharged).
+			if floor := time.UnixMilli(int64(s.st.LastChangeTS)); now.Before(floor) {
+				now = floor
+			}
+			if now.Before(s.lastServerT) {
+				now = s.lastServerT
+			}
 		}
+	}
+	if now.After(s.lastServerT) {
+		s.lastServerT = now
 	}
 	return SnapshotOf(s.st, now, s.opts.TimeControl, g)
 }

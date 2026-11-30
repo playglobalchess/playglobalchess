@@ -44,12 +44,14 @@ type ProofSource interface {
 // Session owns one live game. Construct with NewSession, run the actor with
 // Run, and talk to it through the exported methods (safe from any goroutine).
 type Session struct {
-	gameID string
-	stream string
-	store  game.EventStore
-	oracle game.LegalityOracle
-	opts   game.FoldOptions
-	now    func() time.Time // wall clock (fakeable); read once per command
+	// lastServerT is the latest ServerT a STATE snapshot used (actor only).
+	lastServerT time.Time
+	gameID      string
+	stream      string
+	store       game.EventStore
+	oracle      game.LegalityOracle
+	opts        game.FoldOptions
+	now         func() time.Time // wall clock (fakeable); read once per command
 
 	commands  chan command
 	quit      chan struct{}
@@ -98,6 +100,10 @@ type Tick struct {
 	// Ended reports the game is over; the transport still checks it once, to
 	// repair a GAME_END broadcast that did not go out (#88).
 	Ended bool
+	// NoClock reports a live game whose clock was never started (it was built
+	// while the proof was lapsed). The ticker keeps trying EnsureClockStarted
+	// while it is set, so a missed wake cannot leave the game clockless.
+	NoClock bool
 }
 
 // NextTick returns the session's current flag deadline. Safe from any goroutine.
@@ -127,7 +133,8 @@ func (s *Session) publishTick() {
 		// the check reloads first, then republishes a real deadline.
 		at, due = uint64(s.now().Add(staleRecheck).UnixMilli()), true
 	}
-	next := Tick{AtMs: at, Due: due, Ended: s.st.Phase == game.PhaseEnded}
+	next := Tick{AtMs: at, Due: due, Ended: s.st.Phase == game.PhaseEnded,
+		NoClock: s.st.Phase == game.PhaseLive && !s.st.ClockStartedSet}
 	if old := s.tick.Load(); old != nil && *old == next {
 		return
 	}

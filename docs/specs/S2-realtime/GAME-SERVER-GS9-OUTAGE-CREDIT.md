@@ -236,6 +236,15 @@ changes. Differences from the text below:
   (switch on, step 5). `CreatedMs` is plumbed into the session and unused until
   step 3.
 
+Review fixes (2b round 1): a live game with no clock is reported by the tick
+(`NoClock`); the ticker tries `EnsureClockStarted` on every pass while it is
+set, with one interval as the fallback timer, so a missed or unobserved
+restoration cannot strand it. A restoration does not move a scheduled backoff
+or repair. A frozen STATE never moves `server_t` backward and never before the
+last change. Freezing on `!Ready` is the section 5 rule (no proof means frozen
+at the last renewal). An illegal move during a lapse gets BUSY, not a reject,
+until the proof returns.
+
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =
 1.5 s**. Let `lastAck` be the stamp of the last renewal known to have
