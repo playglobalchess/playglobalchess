@@ -286,6 +286,24 @@ Step 3b (the wake jitter and the abort token bucket) is not built yet.
 - The `CmdFinishHalfTerminal` exemption has no test of its own, because
   `outageAbortDue` already refuses a half-terminal or a terminal last move.
 
+**As built (build step 3b).** The bounded wake and the abort token bucket
+(`transport/wake.go`, `wake_server.go`).
+- A wake on `Restored()` waits a random delay in `min(30 s, max(1 s, N / R))`,
+  `N` the number of running tickers and `R` `abortRate` (default 200). The wait
+  ends at shutdown or when the session closes. It runs before
+  `EnsureClockStarted` and the check, and after the "scheduled backoff wins"
+  guard.
+- The bucket hands out slots `1/R` apart and never drops a caller. The ticker's
+  wake takes a slot before its check, and adoption takes one before it builds
+  each session, but only when the snapshot holds a long real gap at or after
+  `enabled_at_ms` (the same cut as the rule). A player's own command takes none.
+- **Deviations.** Adoption's pool width stays at the existing default of 32, not
+  the 16 the text above says. A wake takes a slot even when its game is not
+  voided, because the ticker cannot tell beforehand; with a long gap recorded
+  that only paces a sweep to `R` per second. The jitter also delays an ordinary
+  restoration's clock start and flag check by up to the window.
+- Not measured: the write rate against a real store, which is gate G-E.
+
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =
 1.5 s**. Let `lastAck` be the stamp of the last renewal known to have

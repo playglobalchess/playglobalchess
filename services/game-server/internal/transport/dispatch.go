@@ -40,6 +40,14 @@ type Server struct {
 	// endReadTimeout overrides endBroadcastTimeout (tests only; 0 = default).
 	endReadTimeout time.Duration
 
+	// abortRate is R, outage-abort sweep writes per second (0: default 200).
+	// noWakeJitter (tests only) skips the wake delay. bucket paces the sweeps.
+	abortRate    float64
+	noWakeJitter bool
+	wakeDelayFn  func(window time.Duration) time.Duration // tests: a fixed delay
+	bucketOnce   sync.Once
+	bucket       *abortBucket
+
 	// tickers holds the games whose flag ticker goroutine is running, so a game
 	// has at most one, and a rebuild after a drop gets one again (GS-8 4.2).
 	tickerMu sync.Mutex

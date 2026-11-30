@@ -262,6 +262,7 @@ func newHarness(t testing.TB) *harness {
 	srv := NewServer(DevAuthenticator{}, mm, reg)
 	// Test pools: "blitz" (authAndSeek) and "tiny" (seekTC, an 80 ms clock).
 	srv.pools = PoolCatalog{"blitz": "blitz-5+3", "tiny": "custom-80+0"}
+	srv.noWakeJitter = true // wake tests turn it on
 	clk := &fakeClock{t: time.UnixMilli(1_728_000_000_000)}
 	reg.now = clk.now
 	srv.now = clk.now
