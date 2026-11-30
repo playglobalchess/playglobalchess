@@ -126,6 +126,13 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 		s.send(ctx, c, errorMsg(codec.ECProtocolViolation, "rated play is not available"))
 		return true
 	}
+	// No proof, no new game: the only creation path is gated here, before any
+	// pool lookup. The wire has no SERVER_BUSY until the protocol bump (GS-9 step
+	// 4), so the reply is INTERNAL for now; a client treats it as a failed SEEK.
+	if s.proofLapsed() {
+		s.send(ctx, c, errorMsg(codec.ECInternal, "server busy"))
+		return true
+	}
 	// The pool decides the clock, not the client (#93): refuse an unknown pool or
 	// a time_control other than the pool's, and check the control resolves,
 	// all BEFORE enqueue, so a bad value can never create a durable game.
@@ -312,10 +319,14 @@ func (s *Server) armFlagTicker(gameID string) {
 		if s.tickerExited != nil {
 			defer s.tickerExited(gameID)
 		}
-		tickErrs := 0 // consecutive failed checks
+		tickErrs := 0  // consecutive failed checks
+		startErrs := 0 // consecutive failed clock starts
 		defer func() {
 			if tickErrs > 0 {
 				s.tickLog.clear(false) // exiting while failing: no longer counted
+			}
+			if startErrs > 0 {
+				s.tickLog.clear(false)
 			}
 		}()
 		// endFails counts GAME_END broadcasts that did not go out. A failed
@@ -335,8 +346,36 @@ func (s *Server) armFlagTicker(gameID string) {
 		// does not move it.
 		var retryAt time.Time
 		for {
+			// Taken BEFORE the deadline is read and the check runs: a restoration
+			// that lands after this read closes r, so the ticker cannot sleep
+			// through it (GS-9 section 6). Nil with the switch off.
+			r := s.restored()
 			wait, armed := time.Duration(0), true
-			switch tk := sess.NextTick(); {
+			tk := sess.NextTick()
+			if tk.NoClock && retryAt.IsZero() {
+				// A live game with no clock (built while the proof was lapsed):
+				// try to start it on every pass, so a restoration that landed
+				// before r was taken, or a failed start, cannot strand it. The
+				// timer below is the fallback, so this is one try per interval.
+				if err := s.ensureClock(sess, gameID); err != nil {
+					// A failing store: back off like a failed check, never retry
+					// at once (the failed write marks the session stale, which
+					// republishes the tick and wakes this loop).
+					// Counted in tickLog, which caps the lines at about two per
+					// interval however many games fail (review round 3).
+					s.tickLog.fail(startErrs == 0, err)
+					startErrs++
+					retryAt = time.Now().Add(time.Duration(retryTicks(iv, backoffMax, startErrs, rand.IntN)+1) * iv)
+				}
+				tk = sess.NextTick()
+			}
+			if startErrs > 0 && !tk.NoClock {
+				// The clock started (here, by a command, or by a restoration):
+				// the next outage for this game is a new episode.
+				s.tickLog.clear(true)
+				startErrs = 0
+			}
+			switch {
 			case !retryAt.IsZero():
 				wait = time.Until(retryAt)
 			case tk.Ended:
@@ -344,6 +383,8 @@ func (s *Server) armFlagTicker(gameID string) {
 				wait = iv
 			case tk.Due:
 				wait = time.UnixMilli(int64(tk.AtMs)).Sub(s.now())
+			case tk.NoClock:
+				wait = iv // still no clock: retry in one interval, never sleep unarmed
 			default:
 				armed = false // no clock can run out: sleep until a wake
 			}
@@ -375,6 +416,18 @@ func (s *Server) armFlagTicker(gameID string) {
 					return
 				}
 				continue // re-read the deadline
+			case <-r:
+				// A restoration: start a clock that could not start while the proof
+				// was lapsed, then fall through to the check as the timer does. The
+				// start can still say ErrNoProof; the check handles that.
+				if _, ok := s.reg.Get(gameID); !ok {
+					return
+				}
+				// A wake does not move a scheduled backoff or repair (retryAt).
+				if !retryAt.IsZero() && time.Now().Before(retryAt) {
+					continue
+				}
+				_ = s.ensureClock(sess, gameID) // a failure is retried by the loop top
 			case <-t.C:
 			}
 			if _, ok := s.reg.Get(gameID); !ok {
@@ -387,6 +440,23 @@ func (s *Server) armFlagTicker(gameID string) {
 			ctx, cancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
 			over, err := sess.TickGameOver(ctx)
 			cancel()
+			if errors.Is(err, game.ErrNoProof) {
+				// An outcome, not a failure: no log, no backoff count. Park on the r
+				// taken BEFORE the check (a restoration since then has closed it and
+				// wakes us at once), with one interval as the fallback, so a due,
+				// past deadline never spins into a hot loop for the whole pause.
+				pt := time.NewTimer(iv)
+				select {
+				case <-s.reg.rootCtx.Done():
+					pt.Stop()
+					return
+				case <-sess.Closed():
+				case <-r:
+				case <-pt.C:
+				}
+				pt.Stop()
+				continue
+			}
 			if err != nil {
 				if s.reg.rootCtx.Err() != nil {
 					return // shutting down: the error is the cancelled context
@@ -575,6 +645,13 @@ func (s *Server) handleMove(ctx context.Context, c Conn, st *connState, p *codec
 		// No ack (NFR-7). The session already re-read the stream to confirm an
 		// ambiguous commit (#89), so this means the move is not known to have
 		// happened, not that it certainly did not. A client should RESYNC.
+		if errors.Is(err, game.ErrNoProof) {
+			// No proof: nothing was decided and nothing written, so the move was
+			// NOT applied. MOVE_REJECTED{SERVER_BUSY} needs the protocol bump (GS-9
+			// step 4); until then this is ERROR, which a client answers with RESYNC.
+			s.send(ctx, c, errorMsg(codec.ECInternal, "server busy: move not applied"))
+			return true
+		}
 		s.send(ctx, c, errorMsg(codec.ECInternal, "move not confirmed"))
 		return true
 	}
@@ -770,6 +847,8 @@ func (s *Server) broadcastState(ctx context.Context, gameID string, snap session
 // mapSessionErr maps a session command sentinel to the authoritative wire reply.
 func mapSessionErr(gameID string, err error) codec.ServerMsg {
 	switch {
+	case errors.Is(err, game.ErrNoProof):
+		return errorMsg(codec.ECInternal, "server busy") // SERVER_BUSY waits for GS-9 step 4
 	case errors.Is(err, session.ErrAbortTooLate):
 		return errorMsg(codec.ECProtocolViolation, "too late to abort — resign instead")
 	case errors.Is(err, session.ErrNoDrawToAccept):
@@ -957,4 +1036,25 @@ func opponentUser(match matchmaking.Match, seat uint8) string {
 		}
 	}
 	return ""
+}
+
+// ensureClock starts the clock of a game built without proof. It returns nil
+// for ErrNoProof (an outcome) and for a session or game that is gone; any other
+// error is the caller's to back off on.
+func (s *Server) ensureClock(sess *session.Session, gameID string) error {
+	ctx, cancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
+	defer cancel()
+	err := sess.EnsureClockStarted(ctx)
+	if err == nil || errors.Is(err, game.ErrNoProof) || s.reg.rootCtx.Err() != nil {
+		return nil
+	}
+	select {
+	case <-sess.Closed():
+		return nil
+	default:
+	}
+	if _, ok := s.reg.Get(gameID); !ok {
+		return nil
+	}
+	return err
 }

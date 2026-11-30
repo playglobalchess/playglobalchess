@@ -14,7 +14,7 @@ func TestNextTickMsIsExact(t *testing.T) {
 		t.Helper()
 		m.o.material[m.s.CurFEN+"#0"] = true
 		m.o.material[m.s.CurFEN+"#1"] = true
-		d, err := Decide(context.Background(), m.s, CmdTickFlag{}, atMs, m.opts, m.o)
+		d, err := Decide(context.Background(), m.s, CmdTickFlag{}, atMs, m.opts, m.o, Proof{})
 		if err != nil {
 			t.Fatalf("tick at %d: %v", atMs, err)
 		}

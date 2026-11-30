@@ -175,7 +175,7 @@ func (m *sim) apply(ev Event, v *Verdict) {
 func (m *sim) do(cmd Command, advMs uint64) Decision {
 	m.t.Helper()
 	m.now += advMs
-	d, err := Decide(context.Background(), m.s, cmd, m.now, m.opts, m.o)
+	d, err := Decide(context.Background(), m.s, cmd, m.now, m.opts, m.o, Proof{})
 	if err != nil {
 		m.t.Fatalf("decide %T: %v", cmd, err)
 	}
@@ -192,7 +192,7 @@ func (m *sim) do(cmd Command, advMs uint64) Decision {
 // try decides cmd WITHOUT applying (for error and no-op paths).
 func (m *sim) try(cmd Command, advMs uint64) (Decision, error) {
 	m.t.Helper()
-	return Decide(context.Background(), m.s, cmd, m.now+advMs, m.opts, m.o)
+	return Decide(context.Background(), m.s, cmd, m.now+advMs, m.opts, m.o, Proof{})
 }
 
 // move plays a fresh unique legal uci for the side to move after thinkMs.

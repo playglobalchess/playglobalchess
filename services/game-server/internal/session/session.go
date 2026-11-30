@@ -26,17 +26,32 @@ import (
 	"time"
 
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
+	"github.com/playglobalchess/playglobalchess/services/game-server/internal/service"
 )
+
+// ProofSource is what a session needs from service.Node (GS-9 section 6): the
+// current immutable snapshot and S, the proof's age limit. A nil source means
+// the switch is off and every session behaves as it did before GS-9.
+type ProofSource interface {
+	Snapshot() *service.Snapshot
+	StaleMs() int64
+	// Restored returns the channel closed on the next restoration (see
+	// service.Node.Restored). A caller takes it BEFORE it reads state, so a
+	// restoration that lands after the read closes the channel it holds.
+	Restored() <-chan struct{}
+}
 
 // Session owns one live game. Construct with NewSession, run the actor with
 // Run, and talk to it through the exported methods (safe from any goroutine).
 type Session struct {
-	gameID string
-	stream string
-	store  game.EventStore
-	oracle game.LegalityOracle
-	opts   game.FoldOptions
-	now    func() time.Time // wall clock (fakeable); read once per command
+	// lastServerT is the latest ServerT a STATE snapshot used (actor only).
+	lastServerT time.Time
+	gameID      string
+	stream      string
+	store       game.EventStore
+	oracle      game.LegalityOracle
+	opts        game.FoldOptions
+	now         func() time.Time // wall clock (fakeable); read once per command
 
 	commands  chan command
 	quit      chan struct{}
@@ -65,6 +80,15 @@ type Session struct {
 	// it changes. One reader: the transport's flag timer.
 	tick     atomic.Pointer[Tick]
 	tickWake chan struct{}
+
+	// svc is the service record (nil: the switch is off). createdMs is the game's
+	// creation time, read from its UUIDv7 id (0 for a v4 id); step 3's outage
+	// abort rule reads it. lastSnap and lastGaps cache the clipped gaps of the
+	// last snapshot seen. Actor goroutine only.
+	svc       ProofSource
+	createdMs int64
+	lastSnap  *service.Snapshot
+	lastGaps  game.Gaps
 }
 
 // Tick is when the session next needs a flag check (#182).
@@ -76,6 +100,10 @@ type Tick struct {
 	// Ended reports the game is over; the transport still checks it once, to
 	// repair a GAME_END broadcast that did not go out (#88).
 	Ended bool
+	// NoClock reports a live game whose clock was never started (it was built
+	// while the proof was lapsed). The ticker keeps trying EnsureClockStarted
+	// while it is set, so a missed wake cannot leave the game clockless.
+	NoClock bool
 }
 
 // NextTick returns the session's current flag deadline. Safe from any goroutine.
@@ -98,14 +126,15 @@ const staleRecheck = time.Second
 
 // publishTick recomputes the flag deadline from s.st. Actor goroutine only.
 func (s *Session) publishTick() {
-	at, due := game.NextTickMs(s.st, s.opts, nil)
+	at, due := game.NextTickMs(s.st, s.opts, s.tickGaps())
 	if s.stale || s.needReload {
 		// s.st is behind the store: a deadline derived from it can be minutes
 		// late. Re-check after staleRecheck (the old 1 s poll's healing, kept);
 		// the check reloads first, then republishes a real deadline.
 		at, due = uint64(s.now().Add(staleRecheck).UnixMilli()), true
 	}
-	next := Tick{AtMs: at, Due: due, Ended: s.st.Phase == game.PhaseEnded}
+	next := Tick{AtMs: at, Due: due, Ended: s.st.Phase == game.PhaseEnded,
+		NoClock: s.st.Phase == game.PhaseLive && !s.st.ClockStartedSet}
 	if old := s.tick.Load(); old != nil && *old == next {
 		return
 	}
@@ -132,6 +161,11 @@ type Config struct {
 	// game's live index rows and put its user_recent_games rows, in the same
 	// atomic write (GS-8 §4.3). The store must implement game.IndexedStore.
 	Index *game.IndexConfig
+	// Service is the GS-9 service record. Nil means the switch is off.
+	Service ProofSource
+	// CreatedMs is the game's creation time (game.GameCreatedMs of its id; 0 for
+	// a v4 id).
+	CreatedMs int64
 }
 
 // defaultCommandTimeout bounds one command (#125).
@@ -177,6 +211,8 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 		quit:           make(chan struct{}),
 		tickWake:       make(chan struct{}, 1),
 		abortBeforePly: cfg.AbortBeforePly,
+		svc:            normalizeSource(cfg.Service),
+		createdMs:      cfg.CreatedMs,
 	}
 	if cfg.Index != nil {
 		if err := cfg.Index.Validate(); err != nil {
@@ -205,7 +241,10 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 	if _, err := s.exec(ctx, game.CmdFinishHalfTerminal{}); err != nil {
 		return nil, fmt.Errorf("session: half-terminal recovery: %w", err)
 	}
-	if _, err := s.exec(ctx, game.CmdStartClock{}); err != nil {
+	// No proof is not an error: the session is returned with its clock not
+	// started, and the ticker starts it through EnsureClockStarted once the
+	// proof returns (GS-9 section 6).
+	if _, err := s.exec(ctx, game.CmdStartClock{}); err != nil && !errors.Is(err, game.ErrNoProof) {
 		return nil, fmt.Errorf("session: start clock: %w", err)
 	}
 	s.publishTick()
@@ -252,10 +291,18 @@ func (s *Session) reload(ctx context.Context) error {
 // durably committed (persist-before-ack, NFR-7) and s.st includes them.
 func (s *Session) exec(ctx context.Context, cmd game.Command) (game.Decision, error) {
 	for attempt := 0; ; attempt++ {
+		// A new proof snapshot first, then the clock: a pause between the two makes
+		// the proof look older, never fresher (GS-9 section 6).
+		snap := s.proofSnapshot()
 		nowMs := uint64(s.now().UnixMilli()) // one read per decide (§3.1)
-		d, err := game.Decide(ctx, s.st, cmd, nowMs, s.opts, s.oracle)
+		d, err := game.Decide(ctx, s.st, cmd, nowMs, s.opts, s.oracle, s.proofAt(snap, nowMs))
 		if err != nil || len(d.Events) == 0 {
-			return d, err
+			return d, err // ErrNoProof comes back unchanged: it is an outcome, not a write failure
+		}
+		if d.UnderProof && !s.proofHolds() {
+			// The decision was made under a proof that has lapsed: drop it, so a
+			// pause between Decide and the write cannot land a stale decision.
+			return game.Decision{}, game.ErrNoProof
 		}
 		// Evolve BEFORE persisting: an event the fold would reject is caught
 		// here and never reaches the store.
@@ -486,4 +533,13 @@ func (s *Session) persist(ctx context.Context, evs []game.Event, nowMs uint64) e
 		return s.store.Append(ctx, s.stream, s.st.NextSeq, evs[0]) // the move hot path
 	}
 	return s.store.AppendBatch(ctx, s.stream, s.st.NextSeq, evs)
+}
+
+// normalizeSource turns a typed nil pointer into a nil interface, so a nil
+// *service.Node means the switch is off instead of panicking on first use.
+func normalizeSource(src ProofSource) ProofSource {
+	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Pointer && v.IsNil() {
+		return nil
+	}
+	return src
 }
