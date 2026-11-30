@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/codec"
+	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 )
 
 // GS-5 Q-MM8 (#105): every connection of a user receives that user's frames.
@@ -182,5 +183,103 @@ func TestRemoveConnNeverMutatesTheOldSlice(t *testing.T) {
 	}
 	if old[0] != Conn(a) || old[1] != Conn(b) || old[2] != Conn(c) {
 		t.Fatal("removeConn changed the slice it was given")
+	}
+}
+
+// A draw offer reaches every tab of the opponent.
+func TestDrawOfferFansOutToEveryTab(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	a1, a2, b, gid, seatA := pairTabs(t, h)
+	white, black := a1, b
+	if seatA != 0 {
+		white, black = b, a1
+	}
+	moveAndAwaitBoth(t, white, black, gid, 1, "e2e4")
+	moveAndAwaitBoth(t, black, white, gid, 2, "e7e5")
+	b.feedClient(t, codec.ClientMsg{Type: codec.CMOfferDraw, GameID: gid})
+	a1.waitForServer(t, codec.SMDrawOffered, 2*time.Second)
+	a2.waitForServer(t, codec.SMDrawOffered, 2*time.Second)
+}
+
+// STATE after a takeback goes to every connection of both seats, one body per seat.
+func TestBroadcastStateReachesEveryConnectionOfBothSeats(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	ctx := context.Background()
+	a1, a2, b, gid, _ := pairTabs(t, h)
+	snap, err := h.srv.reg.sessions[gid].s.StateSnapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.srv.broadcastState(ctx, gid, snap)
+	for name, c := range map[string]*fakeConn{"alice tab1": a1, "alice tab2": a2, "bob": b} {
+		c.waitForServer(t, codec.SMState, 2*time.Second)
+		if n := count(t, c, codec.SMState); n != 1 {
+			t.Fatalf("%s: %d STATE frames, want 1", name, n)
+		}
+	}
+}
+
+// addConn adds once and never changes the slice it was given.
+func TestAddConnNeverMutatesTheOldSlice(t *testing.T) {
+	a, b := newFakeConn(), newFakeConn()
+	backing := make([]Conn, 1, 8) // spare capacity: an in-place append would write into it
+	backing[0] = a
+	got := addConn(backing, b)
+	if len(got) != 2 || got[1] != Conn(b) {
+		t.Fatalf("addConn = %v", got)
+	}
+	if len(backing) != 1 || backing[:2][1] != nil {
+		t.Fatal("addConn wrote into the slice it was given")
+	}
+	if again := addConn(got, b); len(again) != 2 {
+		t.Fatal("addConn added a duplicate")
+	}
+}
+
+// Review of #242: a login refused at the connection bound, after the index
+// lookup, must not consume the user's missed ending. The bound is taken before
+// anything is sent or deleted.
+func TestRefusedLoginAtTheBoundKeepsTheMissedEnding(t *testing.T) {
+	h, st := indexedHarness(t)
+	defer h.cancel()
+	ctx := context.Background()
+	_, _, gameID, _, _ := pair(t, h, ctx, "alice", "bob")
+	h.srv.dropGame(gameID) // as after a restart: nothing live on this node
+	sid := game.StreamIDFor(gameID)
+	evs, err := st.Load(ctx, sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := game.Event{Type: game.EvGameEnded, GameEnded: &game.GameEnded{ResultVector: []game.Result{game.ResultDraw, game.ResultDraw}, Termination: game.TermAbort}}
+	if err := st.AppendBatch(ctx, sid, uint32(len(evs)), []game.Event{end}); err != nil {
+		t.Fatal(err)
+	}
+	liveBefore, _ := st.UserLiveGames(ctx, "bob", 5)
+	recentBefore, _ := st.UserRecentGames(ctx, "bob", 5)
+	if len(liveBefore)+len(recentBefore) == 0 {
+		t.Fatal("setup: bob has no index rows to lose")
+	}
+	// Bob's own first connection is still registered. Fill the bound between the
+	// lookup and the registration, as concurrent logins would.
+	h.srv.afterLookup = func(uid string) {
+		for len(h.srv.userConnsOf(uid)) < maxConnsPerUser {
+			h.srv.registerConn(uid, newFakeConn())
+		}
+	}
+	c := reconnect(t, h, ctx, "bob")
+	if e := c.waitForServer(t, codec.SMError, 2*time.Second); e.Error.Code != codec.ECRateLimited {
+		t.Fatalf("error code = 0x%02x, want RATE_LIMITED", e.Error.Code)
+	}
+	waitUntil(t, 2*time.Second, "the refused connection to close", c.isClosed)
+	if n := count(t, c, codec.SMState); n != 0 {
+		t.Fatalf("the refused connection was sent %d STATE frames", n)
+	}
+	liveAfter, _ := st.UserLiveGames(ctx, "bob", 5)
+	recentAfter, _ := st.UserRecentGames(ctx, "bob", 5)
+	if len(liveAfter) != len(liveBefore) || len(recentAfter) != len(recentBefore) {
+		t.Fatalf("the refused login changed bob's rows: live %d->%d, recent %d->%d",
+			len(liveBefore), len(liveAfter), len(recentBefore), len(recentAfter))
 	}
 }

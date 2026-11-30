@@ -47,6 +47,9 @@ type Server struct {
 	// afterBuild, if set (tests only), runs in startGame after the session is
 	// built and before the seat map is filled.
 	afterBuild func(gameID string)
+	// afterLookup, if set (tests only), runs in authenticate after the index
+	// lookup and before the connection is registered.
+	afterLookup func(uid string)
 	// beforeBind, if set (tests only), runs in resyncFromIndex just before a
 	// live game is bound to the logging-in connection.
 	beforeBind func(gameID string)
@@ -242,7 +245,14 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 		s.send(ctx, c, errorMsg(codec.ECRateLimited, "too many connections"))
 		return false
 	}
-	if !indexed && !register() {
+	if s.afterLookup != nil {
+		s.afterLookup(uid)
+	}
+	// Take the slot before anything is sent, bound or consumed: a login refused
+	// here has touched nothing, so it cannot lose a missed ending (review of #242).
+	// A failure further on leaves this connection registered only until its
+	// teardown, which removes it by identity.
+	if !register() {
 		return false
 	}
 	// Reconnection (Option A): §4A has no client resync frame, so on a successful
@@ -254,11 +264,6 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 			log.Printf("transport: AUTHENTICATE of %s: %v", uid, err)
 			s.send(ctx, c, errorMsg(codec.ECInternal, "could not restore your game, reconnect"))
 			return false // not registered; bound only in the one case resyncFromIndex names
-		}
-		// Registered only once the login succeeded, so a refused login is never
-		// sent a frame meant for a user's working connection.
-		if !register() {
-			return false // seats it bound are cleared by its teardown
 		}
 	} else {
 		s.resyncUser(ctx, c, st)
