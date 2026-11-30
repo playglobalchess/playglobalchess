@@ -358,6 +358,19 @@ one hot item. The claim gives the same fence through the seq condition for free.
   claim carries `gap_ms`, designed together with #207's credit event, so the
   rule is one rule. Elapsed time uses each node's wall clock, so GS-7 §3.5's
   100 ms node-skew bound applies and is tested.
+- **Failover target (proposed, not ratified).** MASTER-PLAN IX.1 has no
+  failover-time number, and NFR-7's 15 min RTO is for disaster recovery. This
+  spec proposes p99 20 s from node death to the game accepting commands. The
+  design as written takes up to about 18 s before adoption starts (6 s TTL, 2 s
+  poll, 5 to 10 s sweep) plus the adoption itself, so it is at the edge of that
+  target and G-E may need to shorten the sweep or the TTL. The shortest
+  first-move timeout is 15 s (`clock/clock.go:142-160`), so a game with no
+  move yet can reach it during a failover, which is what the claim's `gap_ms`
+  credit (§6.7) covers. §6.3's observer rule ("the owner has been absent for
+  at least one TTL") is ambiguous: if absence counts from the key's expiry, it
+  adds another 6 s (about 24 s before adoption starts) and the design misses
+  the target. Stage 2 must define absence before it is built. The owner sets
+  the number; 20 s is Kiro's proposal.
 - **Deploy drain (D5).** The owner stops accepting commands (`NOT_OWNER`),
   flushes, the successor claims at the quiesced head, and the draining node
   leaves membership so it is never "alive but not running". If the successor
@@ -378,8 +391,12 @@ one hot item. The claim gives the same fence through the seq condition for free.
 - **Move path.** The edge stamps receipt (#183) and sends `age_ms`; the owner
   computes receipt time from its own clock minus `age_ms` minus an estimated
   edge to owner transit, so remote seats are not charged the hop (NFR-1's 50 ms
-  clock drift). One in-region hop is budgeted at p99 under 5 ms and measured in
-  G-E.
+  clock drift). The proposed budget is p99 under 5 ms for one traversal of the
+  link (edge to owner, or owner to edge), so a remote move spends up to 10 ms of
+  the 150 ms p99 ack budget (MASTER-PLAN IX.1). It is a proposal with no
+  measurement behind it. Nodes in different availability zones can exceed it,
+  because AWS documents single-digit-millisecond latency between zones, so G-E
+  measures same-zone and cross-zone placement separately.
 - **Peer streams.** (N-1)/N of seats are remote at N nodes, so this path is the
   normal one. Streams are mutually authenticated, keepalive-checked, and carry a
   bounded queue per stream (as `pump.go`), so a slow peer never blocks a session
@@ -463,8 +480,9 @@ The harness needs fake membership and partition injection first (plan step 3).
   Recorded in MASTER-PLAN ADR-21, which says what it does not decide.
 - **D5. DECIDED.** Deploy as an explicit hand-off (§6.4), not as a node loss.
   A node loss costs up to the 6 s membership TTL, plus the 2 s poll, plus the
-  5 to 10 s sweep of the owner index (§6.4), plus the adoption itself: about 18 s
-  before adoption starts. At 200k live games every deploy would look like a
+  5 to 10 s sweep of the owner index (§6.4), plus the adoption itself: up to
+  about 18 s before adoption starts, or 24 s under one reading of §6.3's
+  observer rule (§6.4, failover target). At 200k live games every deploy would look like a
   crash. These timings are proposals, not measurements (G-E).
 
 These are the owner's decisions. Review by other streams is not recorded.

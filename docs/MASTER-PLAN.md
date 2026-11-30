@@ -988,8 +988,9 @@ it needed its own decision.
 streams, used only for remote seats: `Attach` and `Detach`, frames pushed from the
 owner to a seat's edge, and the edge's commands forwarded to the owner. Each
 stream is keepalive-checked and has a bounded queue, so a slow peer never blocks a
-session actor. The budget for one in-region hop is p99 under 5 ms, and G-E
-measures it.
+session actor. The proposed budget is p99 under 5 ms for one traversal of
+the link, so a remote move spends up to 10 ms of the 150 ms p99 ack budget. G-E
+measures it, same-zone and cross-zone separately.
 
 **Alternatives.** A broker between nodes: one more hop and one more failure point on
 the move path, which is the reasoning ADR-15 applied to the codec and engine.
@@ -1173,6 +1174,7 @@ Concrete numbers so load tests (G-E) and capacity planning have a target. **Thes
 | Matchmaking seek → matched (populated pool) | 2 s | 8 s | 30 s |
 | Page/API read (p99) | — | 200 ms | 500 ms |
 | Clock drift accumulated over a game | — | 50 ms | 100 ms |
+| Node-loss failover: node death to the game accepting commands again (**proposed, not ratified**) | — | 20 s | — |
 
 ## IX.2 Capacity budget (NFR-3) — launch target
 | Dimension | Launch target | Design headroom |
