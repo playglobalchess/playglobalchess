@@ -114,9 +114,15 @@ type Snapshot struct {
 	LongRealStartMs int64      // start of the latest merged real gap longer than T; 0 if none
 	EnabledAtMs     int64      // 0 = the credit is off
 	Enabled         bool
+	Loaded          bool // false until the node has read the lease: the zero snapshot
 	Ready           bool // false while GS-8 adoption has not finished
 	Superseded      bool
 }
+
+// Required reports whether decisions need a proof: the switch is on, or the
+// node has not read the lease yet. An unloaded snapshot must not read as the
+// switch being off, or a node would serve unchecked before Start (review).
+func (s *Snapshot) Required() bool { return s != nil && (!s.Loaded || s.Enabled) }
 
 // Fresh is the proof of section 6: the node is Ready, not superseded, and its
 // last committed renewal is at most staleMs old. A backward wall step gives a
@@ -403,7 +409,7 @@ func (n *Node) publish() {
 	credit, long := summarize(list, n.cfg.AbortMs)
 	n.snap.Store(&Snapshot{
 		RenewedMs: n.lastAck, Gaps: credit, LongRealStartMs: long,
-		EnabledAtMs: n.enabledAt, Enabled: n.enabledAt != 0,
+		EnabledAtMs: n.enabledAt, Enabled: n.enabledAt != 0, Loaded: true,
 		Ready: n.ready, Superseded: n.superseded,
 	})
 }

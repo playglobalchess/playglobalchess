@@ -319,10 +319,14 @@ func (s *Server) armFlagTicker(gameID string) {
 		if s.tickerExited != nil {
 			defer s.tickerExited(gameID)
 		}
-		tickErrs := 0 // consecutive failed checks
+		tickErrs := 0  // consecutive failed checks
+		startErrs := 0 // consecutive failed clock starts
 		defer func() {
 			if tickErrs > 0 {
 				s.tickLog.clear(false) // exiting while failing: no longer counted
+			}
+			if startErrs > 0 {
+				s.tickLog.clear(false)
 			}
 		}()
 		// endFails counts GAME_END broadcasts that did not go out. A failed
@@ -341,7 +345,6 @@ func (s *Server) armFlagTicker(gameID string) {
 		// clock (a backoff after a failure, or an ended game's repair); a wake
 		// does not move it.
 		var retryAt time.Time
-		startErrs := 0 // consecutive failed clock starts
 		for {
 			// Taken BEFORE the deadline is read and the check runs: a restoration
 			// that lands after this read closes r, so the ticker cannot sleep
@@ -358,15 +361,19 @@ func (s *Server) armFlagTicker(gameID string) {
 					// A failing store: back off like a failed check, never retry
 					// at once (the failed write marks the session stale, which
 					// republishes the tick and wakes this loop).
-					if startErrs == 0 {
-						log.Printf("transport: starting the clock of %s failed, backing off: %v", gameID, err)
-					}
+					// Counted in tickLog, which caps the lines at about two per
+					// interval however many games fail (review round 3).
+					s.tickLog.fail(startErrs == 0, err)
 					startErrs++
 					retryAt = time.Now().Add(time.Duration(retryTicks(iv, backoffMax, startErrs, rand.IntN)+1) * iv)
-				} else {
-					startErrs = 0
 				}
 				tk = sess.NextTick()
+			}
+			if startErrs > 0 && !tk.NoClock {
+				// The clock started (here, by a command, or by a restoration):
+				// the next outage for this game is a new episode.
+				s.tickLog.clear(true)
+				startErrs = 0
 			}
 			switch {
 			case !retryAt.IsZero():

@@ -211,7 +211,7 @@ func NewSession(ctx context.Context, cfg Config) (*Session, error) {
 		quit:           make(chan struct{}),
 		tickWake:       make(chan struct{}, 1),
 		abortBeforePly: cfg.AbortBeforePly,
-		svc:            cfg.Service,
+		svc:            normalizeSource(cfg.Service),
 		createdMs:      cfg.CreatedMs,
 	}
 	if cfg.Index != nil {
@@ -533,4 +533,13 @@ func (s *Session) persist(ctx context.Context, evs []game.Event, nowMs uint64) e
 		return s.store.Append(ctx, s.stream, s.st.NextSeq, evs[0]) // the move hot path
 	}
 	return s.store.AppendBatch(ctx, s.stream, s.st.NextSeq, evs)
+}
+
+// normalizeSource turns a typed nil pointer into a nil interface, so a nil
+// *service.Node means the switch is off instead of panicking on first use.
+func normalizeSource(src ProofSource) ProofSource {
+	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Pointer && v.IsNil() {
+		return nil
+	}
+	return src
 }

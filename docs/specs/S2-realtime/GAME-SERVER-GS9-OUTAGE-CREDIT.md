@@ -229,7 +229,14 @@ changes. Differences from the text below:
   Step 4 swaps in `MOVE_REJECTED{SERVER_BUSY}` and `ERROR{SERVER_BUSY}`.
 - The ticker parks on `ErrNoProof` (no log, no backoff count) on the `Restored()`
   channel it took before the check, with one interval as the fallback. A wake on
-  `Restored()` runs `EnsureClockStarted` first, in every state.
+  `Restored()` runs `EnsureClockStarted` first, in every state, unless a backoff or
+  repair is already scheduled (a restoration does not move it).
+- Review round 3: a `Snapshot` has `Loaded`, false until the node has read the
+  lease. `Required()` is `!Loaded || Enabled`, so a node that has not started
+  needs a proof and has none, instead of reading as the switch off. Step 5 must
+  still start serving only after `Start`. Clock-start failures are counted in
+  the shared tick-failure log, and the count is released when the clock starts
+  or the ticker exits. `NewSession` treats a typed nil service as off.
 - Not in step 2: the outage abort rule and `MoveOutcome.Voided` (step 3), the
   bounded wake jitter and abort token bucket (step 3), `SERVICE_STATUS` and the
   client's pending move (step 4), and the wiring of a `service.Node` into `cmd`

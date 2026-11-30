@@ -29,7 +29,7 @@ func (s *Session) gapsFor(snap *service.Snapshot) game.Gaps {
 // proofAt builds the Proof Decide reads. With the switch off (no service, or the
 // lease's enabled_at_ms is 0) it is the zero Proof: Decide behaves as before GS-9.
 func (s *Session) proofAt(snap *service.Snapshot, nowMs uint64) game.Proof {
-	if snap == nil || !snap.Enabled {
+	if !snap.Required() {
 		return game.Proof{}
 	}
 	return game.Proof{
@@ -45,7 +45,7 @@ func (s *Session) proofAt(snap *service.Snapshot, nowMs uint64) game.Proof {
 // cannot close it (spec section 1).
 func (s *Session) proofHolds() bool {
 	snap := s.proofSnapshot()
-	if snap == nil || !snap.Enabled {
+	if !snap.Required() {
 		return true
 	}
 	return snap.Fresh(s.now().UnixMilli(), s.svc.StaleMs())
@@ -67,7 +67,7 @@ func (s *Session) EnsureClockStarted(ctx context.Context) error {
 // off). A gap committed after this was published only pushes the deadline later,
 // so a timer that fires early finds nothing to do and the session republishes.
 func (s *Session) tickGaps() game.Gaps {
-	if snap := s.proofSnapshot(); snap != nil && snap.Enabled {
+	if snap := s.proofSnapshot(); snap.Required() {
 		return s.gapsFor(snap)
 	}
 	return nil

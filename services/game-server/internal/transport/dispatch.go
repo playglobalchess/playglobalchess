@@ -164,7 +164,7 @@ func (s *Server) proofLapsed() bool {
 		return false
 	}
 	snap := src.Snapshot()
-	return snap != nil && snap.Enabled && !snap.Fresh(s.reg.clockNow().UnixMilli(), src.StaleMs())
+	return snap.Required() && !snap.Fresh(s.reg.clockNow().UnixMilli(), src.StaleMs())
 }
 
 // SetRatedEnabled turns rated SEEKs on or off (#179). It is off after

@@ -37,7 +37,7 @@ type Snapshot struct {
 func (s *Session) snapshot() Snapshot {
 	now := s.now()
 	g := game.Gaps(nil)
-	if snap := s.proofSnapshot(); snap != nil && snap.Enabled {
+	if snap := s.proofSnapshot(); snap.Required() {
 		g = s.gapsFor(snap)
 		if !snap.Fresh(now.UnixMilli(), s.svc.StaleMs()) && snap.RenewedMs > 0 && snap.RenewedMs < now.UnixMilli() {
 			// No proof: a STATE sent during an unrecorded gap shows the clock
