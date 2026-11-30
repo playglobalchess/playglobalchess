@@ -9,7 +9,7 @@ import (
 )
 
 // GS-9 2b review round 3, missing test: a takeback accept with no proof is
-// answered with the interim ERROR{INTERNAL} "server busy" (mapSessionErr), the
+// answered with ERROR{SERVER_BUSY} (mapSessionErr), the
 // opponent hears nothing, and the same accept works once the proof is back.
 func TestATakebackAcceptWithNoProofIsBusyAndNotApplied(t *testing.T) {
 	h := newHarness(t)
@@ -27,7 +27,7 @@ func TestATakebackAcceptWithNoProofIsBusyAndNotApplied(t *testing.T) {
 	svc.lapse()
 	white.feedClient(t, accept)
 	er := white.waitForServer(t, codec.SMError, 2*time.Second)
-	if er.Error.Code != codec.ECInternal || er.Error.Msg != "server busy" {
+	if er.Error.Code != codec.ECServerBusy {
 		t.Fatalf("error = %+v", er.Error)
 	}
 	time.Sleep(100 * time.Millisecond)

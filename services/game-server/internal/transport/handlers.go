@@ -127,10 +127,9 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 		return true
 	}
 	// No proof, no new game: the only creation path is gated here, before any
-	// pool lookup. The wire has no SERVER_BUSY until the protocol bump (GS-9 step
-	// 4), so the reply is INTERNAL for now; a client treats it as a failed SEEK.
+	// pool lookup. ERROR{SERVER_BUSY} (wire v1.4): nothing was enqueued.
 	if s.proofLapsed() {
-		s.send(ctx, c, errorMsg(codec.ECInternal, "server busy"))
+		s.send(ctx, c, errorMsg(codec.ECServerBusy, "server busy"))
 		return true
 	}
 	// The pool decides the clock, not the client (#93): refuse an unknown pool or
@@ -666,9 +665,16 @@ func (s *Server) handleMove(ctx context.Context, c Conn, st *connState, p *codec
 		// happened, not that it certainly did not. A client should RESYNC.
 		if errors.Is(err, game.ErrNoProof) {
 			// No proof: nothing was decided and nothing written, so the move was
-			// NOT applied. MOVE_REJECTED{SERVER_BUSY} needs the protocol bump (GS-9
-			// step 4); until then this is ERROR, which a client answers with RESYNC.
-			s.send(ctx, c, errorMsg(codec.ECInternal, "server busy: move not applied"))
+			// NOT applied. MOVE_REJECTED{SERVER_BUSY} carries the current ply
+			// (GS-9 section 7). If the ply cannot be read, fall back to the ERROR
+			// every client already answers with a RESYNC, never to SERVER_BUSY
+			// with a made-up ply.
+			sp, serr := sess.StateSnapshot(ctx)
+			if serr != nil {
+				s.send(ctx, c, errorMsg(codec.ECInternal, "move not confirmed"))
+				return true
+			}
+			s.send(ctx, c, rejectMove(p.GameID, sp.Ply, codec.ReasonServerBusy))
 			return true
 		}
 		s.send(ctx, c, errorMsg(codec.ECInternal, "move not confirmed"))
@@ -870,7 +876,7 @@ func (s *Server) broadcastState(ctx context.Context, gameID string, snap session
 func mapSessionErr(gameID string, err error) codec.ServerMsg {
 	switch {
 	case errors.Is(err, game.ErrNoProof):
-		return errorMsg(codec.ECInternal, "server busy") // SERVER_BUSY waits for GS-9 step 4
+		return errorMsg(codec.ECServerBusy, "server busy")
 	case errors.Is(err, session.ErrAbortTooLate):
 		return errorMsg(codec.ECProtocolViolation, "too late to abort — resign instead")
 	case errors.Is(err, session.ErrNoDrawToAccept):

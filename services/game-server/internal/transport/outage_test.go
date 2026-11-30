@@ -9,12 +9,22 @@ import (
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 )
 
-// The wire cannot carry termination 0x0B until the ADR-20 bump (GS-9 step 4):
-// the codec refuses to encode GAME_END for it, so these tests check the
-// server's side of the ending: the game is ended in the store with ABORT_OUTAGE
-// and unrecorded draws, and broadcastGameEnd ran (the game is dropped).
-func wantVoidedAndDropped(t *testing.T, h *harness, gameID string) {
+// The game is ended in the store with ABORT_OUTAGE and draws, broadcastGameEnd
+// ran (the game is dropped), and both seats were sent GAME_END{ABORT_OUTAGE,
+// all draws} (the wire carries 0x0B since v1.4).
+func wantVoidedAndDropped(t *testing.T, h *harness, gameID string, conns ...*fakeConn) {
 	t.Helper()
+	for _, c := range conns {
+		m := c.waitForServer(t, codec.SMGameEnd, 2*time.Second)
+		if m.GameEnd.GameID != gameID || m.GameEnd.Termination != uint8(game.TermAbortOutage) {
+			t.Fatalf("GAME_END = %+v, want ABORT_OUTAGE for %s", m.GameEnd, gameID)
+		}
+		for _, r := range m.GameEnd.ResultVector {
+			if r != 1 {
+				t.Fatalf("result vector %v is not all draws", m.GameEnd.ResultVector)
+			}
+		}
+	}
 	waitUntil(t, 2*time.Second, "the voided game to be dropped", func() bool {
 		_, ok := h.srv.reg.Get(gameID)
 		return !ok
@@ -49,7 +59,7 @@ func TestAMoveOnAVoidedGameGetsGameEnd(t *testing.T) {
 	time.Sleep(20 * time.Millisecond) // the gap starts after the game was created
 	svc.setLong(h.srv.reg.clockNow().UnixMilli())
 	move(t, black, gameID, 2, "e7e5")
-	wantVoidedAndDropped(t, h, gameID)
+	wantVoidedAndDropped(t, h, gameID, white, black)
 	if n := count(t, black, codec.SMMoveAccepted); n != 1 {
 		t.Fatalf("%d MOVE_ACCEPTED, want only the first move's", n)
 	}
@@ -70,5 +80,5 @@ func TestARestorationEndsAVoidedGameBySelf(t *testing.T) {
 	time.Sleep(20 * time.Millisecond) // the gap starts after the game was created
 	svc.setLong(h.srv.reg.clockNow().UnixMilli())
 	svc.restore()
-	wantVoidedAndDropped(t, h, gameID)
+	wantVoidedAndDropped(t, h, gameID, white, black)
 }

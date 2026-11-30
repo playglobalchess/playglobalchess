@@ -84,8 +84,8 @@ func TestASeekIsRefusedWhileThereIsNoProof(t *testing.T) {
 	h.handle(ctx, ca)
 	authAndSeek(t, ca, "alice", "blitz")
 	er := ca.waitForServer(t, codec.SMError, 2*time.Second)
-	if er.Error.Code != codec.ECInternal || er.Error.Msg != "server busy" {
-		t.Fatalf("error = %+v, want INTERNAL server busy", er.Error)
+	if er.Error.Code != codec.ECServerBusy {
+		t.Fatalf("error = %+v, want SERVER_BUSY", er.Error)
 	}
 	if n := poolTotal(h); n != 0 {
 		t.Fatalf("%d seeks were enqueued without a proof", n)
@@ -104,9 +104,11 @@ func TestAMoveWithNoProofIsNotApplied(t *testing.T) {
 	white, black := whiteBlack(ca, cb, seatA, seatB)
 	svc.lapse()
 	move(t, white, gameID, 1, "e2e4")
-	er := white.waitForServer(t, codec.SMError, 2*time.Second)
-	if er.Error.Code != codec.ECInternal || er.Error.Msg != "server busy: move not applied" {
-		t.Fatalf("error = %+v", er.Error)
+	// MOVE_REJECTED{SERVER_BUSY} carries the game's CURRENT ply (0 here), not the
+	// ply the client sent (1).
+	mr := white.waitForServer(t, codec.SMMoveRejected, 2*time.Second)
+	if mr.MoveRejected.Reason != codec.ReasonServerBusy || mr.MoveRejected.PlyExpected != 0 || mr.MoveRejected.GameID != gameID {
+		t.Fatalf("rejected = %+v, want SERVER_BUSY at ply 0", mr.MoveRejected)
 	}
 	if n := count(t, black, codec.SMMoveAccepted); n != 0 {
 		t.Fatalf("the opponent was told of a move that was not applied")

@@ -223,10 +223,9 @@ changes. Differences from the text below:
   the proof right before the write.
 - `exec` takes a new snapshot first on every retry. The pre-write re-check, not
   the per-retry snapshot, is what stops a lapsed proof from writing.
-- The wire has no `SERVER_BUSY` until step 4, so an `ErrNoProof` reply is
-  `ERROR{INTERNAL}` ("server busy: move not applied" for a MOVE, "server busy"
-  for a takeback accept and for a SEEK). A client answers an ERROR with RESYNC.
-  Step 4 swaps in `MOVE_REJECTED{SERVER_BUSY}` and `ERROR{SERVER_BUSY}`.
+- The reply to `ErrNoProof` was an interim `ERROR{INTERNAL}` until the v1.4 codec
+  (#253). It is now `MOVE_REJECTED{SERVER_BUSY}` for a MOVE and `ERROR{SERVER_BUSY}`
+  for a takeback accept and for a SEEK; see the step 4 note below.
 - The ticker parks on `ErrNoProof` (no log, no backoff count) on the `Restored()`
   channel it took before the check, with one interval as the fallback. A wake on
   `Restored()` runs `EnsureClockStarted` first, in every state, unless a backoff or
@@ -1082,3 +1081,19 @@ The v0.3 and v0.4 review mappings are in v0.5 (commit 248b9ab, §14). Rows
 that v0.6 changes: the gate (v0.3 B4, S2; v0.4 N6, S7) is replaced by §7; abort
 precedence (v0.4 S8) and the abort write bound (v0.4 S10) by §6 and §8; the
 `Created` time (v0.4 N3) comes from UUIDv7 in §5, not from the store.
+
+**As built (build step 4, PR 3a: the replies).** The v1.4 codec is on main (#253).
+- `handleMove` answers `ErrNoProof` with `MOVE_REJECTED{SERVER_BUSY}` carrying the
+  game's **current** ply, read with `StateSnapshot` (the client's `ply_expected`
+  is not echoed). If that read fails, the reply is `ERROR{INTERNAL}` "move not
+  confirmed", which every client answers with RESYNC: never SERVER_BUSY with a
+  made-up ply. That fallback has no test (the snapshot read cannot be made to
+  fail through the transport harness).
+- `mapSessionErr` answers `ERROR{SERVER_BUSY}` for a takeback accept, and the SEEK
+  gate answers `ERROR{SERVER_BUSY}` before any pool lookup.
+- A voided game's ending (`GAME_END{ABORT_OUTAGE, all draws}`) is now sent to both
+  seats, whether a MOVE or the restoration ended it. Before the codec could not
+  encode it, and the tests only checked the store (step 3a note above).
+- Still to come: the pause notice (`SERVICE_STATUS` fan-out, step 4 PR 3b) and the
+  web client's pending move (PR 4). The switch (step 5) needs all of them and the
+  rollout constraints in `PROTOCOL-V1.4-OUTAGE.md` section 8.
