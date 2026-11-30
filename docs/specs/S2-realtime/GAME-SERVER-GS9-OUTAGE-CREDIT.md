@@ -237,8 +237,8 @@ changes. Differences from the text below:
   still start serving only after `Start`. Clock-start failures are counted in
   the shared tick-failure log, and the count is released when the clock starts
   or the ticker exits. `NewSession` treats a typed nil service as off.
-- Not in step 2: the outage abort rule and `MoveOutcome.Voided` (step 3), the
-  bounded wake jitter and abort token bucket (step 3), `SERVICE_STATUS` and the
+- Not in step 2: the outage abort rule and `MoveOutcome.Voided` (step 3a, built), the
+  bounded wake jitter and abort token bucket (step 3b), `SERVICE_STATUS` and the
   client's pending move (step 4), and the wiring of a `service.Node` into `cmd`
   (switch on, step 5). `CreatedMs` is plumbed into the session and unused until
   step 3.
@@ -254,6 +254,27 @@ until the proof returns. A failed clock start backs off on its own counter. The
 monotonic `server_t` is display only: a frozen STATE may show up to the stale
 bound (S) past the last proof, because an earlier live STATE already showed it,
 and the clamp is per session object, so a rebuilt session starts it again.
+
+**As built (build step 3a).** The outage rule, the fold check and `Voided`.
+Step 3b (the wake jitter and the abort token bucket) is not built yet.
+- `game.Proof` gains `LongRealStartMs` and `CreatedMs`. `outageAbortDue(s, p)`
+  (`game/outage.go`) is the rule of section 8, and `Decide` runs it first for
+  every command except `CmdFinishHalfTerminal`. Its decision is never
+  `UnderProof`, so a lapsed proof cannot turn it into `ErrNoProof`.
+- `TermAbortOutage = 0x0B`. `State.prevSystemAbort` is set by `Evolve` on
+  `Aborted{SystemActor}` and cleared by every other event. `GameEnded{0x0B}` folds
+  only right after it and only with all draws. The test harness's `fieldDiff`
+  skips unexported fields and falls back to a whole-State comparison.
+- `MoveOutcome.Voided` is set for `CmdMove`, and `handleMove` broadcasts
+  GAME_END for it. A rebuilt session ends a voided game inside `NewSession`
+  (its `CmdStartClock` runs the rule), with or without a proof.
+- **The wire cannot carry `0x0B` yet.** The codec refuses to encode GAME_END
+  for it ("malformed payload"), so until step 4 a voided game is ended in the
+  store and dropped, and the server logs a dropped message instead of sending
+  GAME_END. This is harmless while the switch is off and is why step 4 must ship
+  before step 5. The tests check the stored ending, not the frame.
+- The `CmdFinishHalfTerminal` exemption has no test of its own, because
+  `outageAbortDue` already refuses a half-terminal or a terminal last move.
 
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =

@@ -36,6 +36,9 @@ func (s *Session) proofAt(snap *service.Snapshot, nowMs uint64) game.Proof {
 		Required: true,
 		Fresh:    snap.Fresh(int64(nowMs), s.svc.StaleMs()),
 		Gaps:     s.gapsFor(snap),
+
+		LongRealStartMs: snap.LongRealStartMs,
+		CreatedMs:       s.createdMs,
 	}
 }
 

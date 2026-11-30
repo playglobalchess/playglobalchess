@@ -20,6 +20,10 @@ type Proof struct {
 	Fresh bool
 	// Gaps are the credit set clipped to the switch time (ClipGaps).
 	Gaps Gaps
+	// LongRealStartMs is the start of the latest merged real gap longer than T
+	// (0: none). CreatedMs is the game's creation time (0 for a UUIDv4 game).
+	LongRealStartMs int64
+	CreatedMs       int64
 }
 
 // need returns ErrNoProof when a proof is required and not fresh.

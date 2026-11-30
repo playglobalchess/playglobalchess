@@ -47,7 +47,7 @@ func (r RejectReason) String() string {
 }
 
 // MoveOutcome is the decision for a MOVE. Exactly one of Accepted / Rejected /
-// Flagged is true.
+// Flagged / Voided is true.
 type MoveOutcome struct {
 	Accepted bool
 	// Reacked marks an Accepted outcome that is an idempotent re-ack of a move
@@ -67,6 +67,10 @@ type MoveOutcome struct {
 	// by flag and no MovePlayed is appended.
 	Flagged     bool
 	FlaggedSeat uint8
+
+	// Voided: the outage rule (GS-9 section 8) ended the game and the move was
+	// not processed. The transport broadcasts GAME_END.
+	Voided bool
 
 	AppliedSeq   uint32
 	Ply          uint32
@@ -192,6 +196,16 @@ func (d *Decision) add(ev Event, v *Verdict) {
 // nothing else, at the first clock read or baseline write inside its decide
 // function, after its clock-free rows.
 func Decide(ctx context.Context, s State, cmd Command, nowMs uint64, opts FoldOptions, oracle LegalityOracle, p Proof) (Decision, error) {
+	// Outage abort first, for every command but CmdFinishHalfTerminal (GS-9
+	// section 6 and 8). It reads only stored facts, so it needs no proof and is
+	// never UnderProof.
+	if _, fin := cmd.(CmdFinishHalfTerminal); !fin && outageAbortDue(s, p) {
+		d := voidDecision(s)
+		if _, isMove := cmd.(CmdMove); isMove {
+			d.Move = MoveOutcome{Voided: true}
+		}
+		return d, nil
+	}
 	d, err := decide(ctx, s, cmd, nowMs, opts, oracle, p)
 	if err == nil && p.Required && len(d.Events) > 0 && usesProof(cmd) {
 		d.UnderProof = true

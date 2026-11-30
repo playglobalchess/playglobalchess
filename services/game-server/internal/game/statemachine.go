@@ -138,6 +138,11 @@ type State struct {
 	Termination   Termination
 	ResultVector  []Result
 	RatingApplied bool
+
+	// prevSystemAbort: the previous event was Aborted{SystemActor}. Evolve sets it
+	// on that event and clears it on every other, so GameEnded{ABORT_OUTAGE} can
+	// follow only that abort (GS-9 section 8).
+	prevSystemAbort bool
 }
 
 // seatCount is the number of seats in the game (2 for v1 Standard).
@@ -315,6 +320,7 @@ func Evolve(s State, ev Event, v *Verdict, opts FoldOptions) (State, error) {
 		return s, err
 	}
 	next.NextSeq = s.NextSeq + 1
+	next.prevSystemAbort = ev.Type == EvAborted && ev.Aborted != nil && ev.Aborted.By == SystemActor
 	return next, nil
 }
 
@@ -679,6 +685,17 @@ func applyGameEnded(s State, ev Event) (State, error) {
 	if !knownTermination(b.Termination) {
 		return s, fmt.Errorf("GameEnded: unknown termination %d", b.Termination)
 	}
+	if b.Termination == TermAbortOutage {
+		// Only the outage rule writes it: right after Aborted{SystemActor}, unrated.
+		if !s.prevSystemAbort {
+			return s, fmt.Errorf("GameEnded: ABORT_OUTAGE without a preceding system abort")
+		}
+		for _, r := range b.ResultVector {
+			if r != ResultDraw {
+				return s, fmt.Errorf("GameEnded: ABORT_OUTAGE result must be all draws")
+			}
+		}
+	}
 	s.Phase = PhaseEnded
 	s.Termination = b.Termination
 	s.ResultVector = append([]Result(nil), b.ResultVector...)
@@ -732,7 +749,7 @@ func knownTermination(t Termination) bool {
 	switch t {
 	case TermMate, TermResign, TermFlag, TermAbort, TermDrawAgree,
 		TermStalemate, TermRepetition, TermFiftyMove, TermInsufficient,
-		TermTimeoutVsInsufficient:
+		TermTimeoutVsInsufficient, TermAbortOutage:
 		return true
 	default:
 		return false

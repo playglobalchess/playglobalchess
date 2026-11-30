@@ -23,6 +23,7 @@ type fakeProof struct {
 	now      func() time.Time
 	ready    bool
 	restored chan struct{}
+	long     int64 // LongRealStartMs reported in the snapshot
 }
 
 func newFakeProof(now func() time.Time, ready bool) *fakeProof {
@@ -40,7 +41,7 @@ func (f *fakeProof) Restored() <-chan struct{} {
 func (f *fakeProof) Snapshot() *service.Snapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &service.Snapshot{RenewedMs: f.now().UnixMilli(), Ready: f.ready, EnabledAtMs: 1, Enabled: true}
+	return &service.Snapshot{RenewedMs: f.now().UnixMilli(), Ready: f.ready, EnabledAtMs: 1, Enabled: true, LongRealStartMs: f.long}
 }
 
 func (f *fakeProof) lapse() {
@@ -324,4 +325,12 @@ func TestAFailingStartBacksOffInsteadOfSpinning(t *testing.T) {
 	if n := fs.n.Load(); n == 0 || n > 5 {
 		t.Fatalf("%d start attempts in 1.5 s, want a few", n)
 	}
+}
+
+// setLong makes a long real gap start at ms, and wakes the tickers as a renewal
+// that records one does.
+func (f *fakeProof) setLong(ms int64) {
+	f.mu.Lock()
+	f.long = ms
+	f.mu.Unlock()
 }
