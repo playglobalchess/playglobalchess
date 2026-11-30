@@ -92,7 +92,7 @@ func TestAFailedRereadWaitsForTheNextInterval(t *testing.T) {
 	reads := 0
 	counting := &countingReads{LeaseStore: r.store, n: &reads}
 	r.node.cfg.Store = counting
-	r.clock.pass(10000) // the first reread is due
+	r.clock.pass(10000)       // the first reread is due
 	for i := 0; i < 20; i++ { // then 10 s of renewals
 		r.clock.pass(500)
 		if err := r.step(); err != nil {
