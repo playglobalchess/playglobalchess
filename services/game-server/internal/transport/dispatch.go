@@ -48,6 +48,25 @@ type Server struct {
 	bucketOnce   sync.Once
 	bucket       *abortBucket
 
+	// notice is the pause notice (notice.go): what the clients were told.
+	// noticeEvery is P, the watcher's poll period (0: default). noticeAfterStates
+	// (tests only) runs after a restoration's STATE pushes, before paused:false.
+	notice            noticeState
+	noticeOnce        sync.Once
+	noticeEvery       time.Duration
+	noticeAfterStates func()
+	// noticeAfterPass (tests only) runs after each pass of a restoration's STATE
+	// pushes. noticeBudget bounds the pushes (0: defaultNoticeBudget).
+	noticeAfterPass func(pass int)
+	// noticeSkipped (tests only) runs when a restoration skips a game whose STATE
+	// could not be read. afterRegister (tests only) runs in authenticate right after
+	// the connection registered, before its pause notice.
+	noticeSkipped func(gameID string)
+	afterRegister func(uid string)
+	noticeBudget  time.Duration
+	// setServiceOnce makes SetService a once-only call.
+	setServiceOnce sync.Once
+
 	// tickers holds the games whose flag ticker goroutine is running, so a game
 	// has at most one, and a rebuild after a drop gets one again (GS-8 4.2).
 	tickerMu sync.Mutex
@@ -152,7 +171,20 @@ func (s *Server) SetService(src session.ProofSource) {
 	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Pointer && v.IsNil() {
 		src = nil
 	}
-	s.reg.service = src
+	// The pause watcher reads reg.service without a lock for the life of the
+	// server, so the source is set once, before serving (review of #255). A later
+	// call would race the watcher and could strand clients as paused.
+	first := false
+	s.setServiceOnce.Do(func() {
+		first = true
+		s.reg.service = src
+		if src != nil {
+			s.startNotice()
+		}
+	})
+	if !first {
+		panic("transport: SetService called twice")
+	}
 }
 
 // restored returns the service's restoration channel, or a nil channel (which
@@ -294,6 +326,12 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 	if !register() {
 		return false
 	}
+	// During a pause the connection learns it before anything else (GS-9 section
+	// 7): paused:true goes out ahead of its STATE.
+	if s.afterRegister != nil {
+		s.afterRegister(uid)
+	}
+	s.noticeOnAuth(ctx, c)
 	// Reconnection (Option A): §4A has no client resync frame, so on a successful
 	// AUTHENTICATE the server itself restores any live game this user is seated
 	// in — rebind the seat to THIS (new) connection and push STATE folded from the

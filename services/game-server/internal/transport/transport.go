@@ -353,6 +353,17 @@ func (r *Registry) buildSession(gameID, timeControlID string) (*session.Session,
 	return s, cancel, nil
 }
 
+// liveIDs returns the ids of the games with a live session on this node.
+func (r *Registry) liveIDs() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ids := make([]string, 0, len(r.sessions))
+	for id := range r.sessions {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
 // Get returns the live Session for gameID if this node has it, else (nil,false).
 // Used by the MOVE/command path, which requires an already-live game.
 func (r *Registry) Get(gameID string) (*session.Session, bool) {
