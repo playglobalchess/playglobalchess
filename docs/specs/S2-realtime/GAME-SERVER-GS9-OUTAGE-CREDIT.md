@@ -11,18 +11,22 @@
 | Depends on | GS-8 stage 1 step 2 (`startGame`, adoption, UUIDv7 game ids), met: #230, #233, #234 merged; GS-4; GS-6 (ticker, #97, #182); GS-7 (fold, `LastChangeTS`, #124, #183) |
 | Owner decisions | 2026-11-27: exact credit, T = 2 min, no bonus time. 2026-11-27: the client, not the server, holds a move made during a pause. 2026-11-27: Ashikuma approved v0.8 and every item the owner signs in section 12. This records his attestation; no other stream has signed |
 
-Paths in this spec are relative to `services/game-server/internal/` and were
-read at commit 248b9ab (the code is identical at 9f0e8e9, and v0.7 re-read the
-ticker, `handleMove`, `handleEnding`, `NewSession` and `NextTickMs`). That code
-is main at 104255c (#226). A claim about existing code cites its line. Anything
-without a citation is new work.
+Paths in this spec are relative to `services/game-server/internal/`. The design
+was read at commit 248b9ab and 104255c (#226); see the re-read below. A claim about existing code cites its line.
+Anything without a citation is new work.
 
-**Citations are pinned to 104255c.** GS-8 stage 1 (#230 to #237) has since
-changed several cited files (`transport/handlers.go`, `transport/dispatch.go`,
-`session/session.go`, `matchmaking/create.go`, `game/statemachine.go`), so
-their line numbers no longer match main. Section 13 step 1 therefore starts by
-re-reading every citation in this spec against the code it builds on and
-correcting the line or the claim before any code is written.
+**Citations were re-read against main at 65dc47d (2026-11-30).** GS-8 stage 1
+(#230 to #237) and the #105 work (#241, #242) had moved lines in
+`transport/handlers.go`, `transport/dispatch.go`, `transport/transport.go`,
+`session/session.go`, `game/statemachine.go` and `matchmaking/create.go`. All 62
+citations (59 with a directory, 2 short-form, and GS-8 line 257) were checked and
+44 were corrected to the current line. No
+claim changed: each cited line still does what the text says (the clock reads
+still have four callers of `ElapsedMs`, the command channel is still unbuffered,
+the ticker still logs every error and backs off, `handleMove` still has no case
+for an empty outcome). The `game/pipeline.go`, `store/` and `codec/` citations
+had not moved. This is a drift correction, not new design. Each build step
+re-checks the citations of the files it edits before it changes them.
 
 ## 0. What the code already decides
 
@@ -32,23 +36,23 @@ every citation. v0.7 adds the rows marked new.
 
 | Code fact | Where | Consequence |
 |---|---|---|
-| Every running-clock read goes through `State.ElapsedMs` (4 callers: the 3 below and `ClocksAt`, `game/statemachine.go:199`), `NextTickMs` (2 uses of `LastChangeTS`) and `ClocksAt` | `game/statemachine.go:185,196`; `game/pipeline.go:274,352,361,398` | The credit is a change to these functions, not a new mechanism (section 5). |
-| `Decide` is pure and gets `nowMs` from its caller; `exec` reads `nowMs` again on every conflict retry | `game/pipeline.go:185`; `session/session.go:218-222` | The proof check and the abort rule live inside `Decide`, on the same `nowMs` (section 6). |
-| `exec` returns early when a decision has no events, and `handleMove` has no case for an empty outcome | `session/session.go:222`; `transport/handlers.go:526-588` | "No proof" is an error, `game.ErrNoProof`, never an empty decision. |
-| The session's command channel is unbuffered | `session/session.go:169` | Nothing may depend on "enqueued before X". Precedence is a rule in `Decide`. |
-| `Handle` routes each frame inline on the connection goroutine | `transport/dispatch.go:141-150` | The server never parks a command. A command it cannot decide is answered at once (section 7). |
-| The flag ticker logs every error and backs off | `transport/handlers.go:335-346` | `ErrNoProof` is not a failure. The ticker waits on a restored signal instead (section 6). |
-| The first-move timeout already aborts as `SystemActor`; the join timer calls `sess.Abort(ctx, 0)`, a plain `CmdAbort{By: 0}` | `game/pipeline.go:330-332,387`; `transport/handlers.go:475` | `SystemActor` alone cannot mark an outage abort. It gets its own termination and fold check (section 8). |
+| Every running-clock read goes through `State.ElapsedMs` (4 callers: the 3 below and `ClocksAt`, `game/statemachine.go:207`), `NextTickMs` (2 uses of `LastChangeTS`) and `ClocksAt` | `game/statemachine.go:193,204`; `game/pipeline.go:274,352,361,398` | The credit is a change to these functions, not a new mechanism (section 5). |
+| `Decide` is pure and gets `nowMs` from its caller; `exec` reads `nowMs` again on every conflict retry | `game/pipeline.go:185`; `session/session.go:253-257` | The proof check and the abort rule live inside `Decide`, on the same `nowMs` (section 6). |
+| `exec` returns early when a decision has no events, and `handleMove` has no case for an empty outcome | `session/session.go:257`; `transport/handlers.go:543-631` | "No proof" is an error, `game.ErrNoProof`, never an empty decision. |
+| The session's command channel is unbuffered | `session/session.go:176` | Nothing may depend on "enqueued before X". Precedence is a rule in `Decide`. |
+| `Handle` routes each frame inline on the connection goroutine | `transport/dispatch.go:163-196` | The server never parks a command. A command it cannot decide is answered at once (section 7). |
+| The flag ticker logs every error and backs off | `transport/handlers.go:390-400` | `ErrNoProof` is not a failure. The ticker waits on a restored signal instead (section 6). |
+| The first-move timeout already aborts as `SystemActor`; the join timer calls `sess.Abort(ctx, 0)`, a plain `CmdAbort{By: 0}` | `game/pipeline.go:330-332,387`; `transport/handlers.go:522` | `SystemActor` alone cannot mark an outage abort. It gets its own termination and fold check (section 8). |
 | The event table has fixed keys `stream_id` (S) and `seq` (N). `DynamoAPI` has `Query` and `TransactWriteItems`, no `GetItem`; reads are consistent | `store/store.go:8-15,50-53,152-168` | The lease and gaps reuse these keys, and every read is a consistent `Query` (section 4). |
 | `appendTx` maps condition failures by scanning `CancellationReasons`, without `ReturnValuesOnConditionCheckFailure` | `store/index.go:101-160` | An ambiguous renewal is resolved by reading the lease back, not from cancellation reasons. |
-| Game ids were UUIDv4 at 104255c | `matchmaking/create.go:163` | Creation time comes from the UUIDv7 id. Since #230, `game.NewGameID` mints UUIDv7 and `game.GameCreatedMs` reads the time (0 for a v4 id). No store change. |
-| A termination the fold does not know is rejected | `game/statemachine.go:652-665,715` | An old node fails closed on `ABORT_OUTAGE` with no new event type, so #187 is not a prerequisite. |
+| Game ids were UUIDv4 at 104255c | `matchmaking/create.go:194` | Creation time comes from the UUIDv7 id. Since #230, `game.NewGameID` mints UUIDv7 and `game.GameCreatedMs` reads the time (0 for a v4 id). No store change. |
+| A termination the fold does not know is rejected | `game/statemachine.go:674-675,726` | An old node fails closed on `ABORT_OUTAGE` with no new event type, so #187 is not a prerequisite. |
 | Error codes `0x01`-`0x06` and server message codes up to `0x8A` and `0x8F` are used | `codec/message_seam.go:127-132`; PROTOCOL §4A table | `0x07` is free for `SERVER_BUSY`, and `0x8B` is free for `SERVICE_STATUS`. |
 | New in v0.7. Server messages are encoded by serde variant index, in declaration order, and `SMError` is last (index 10) | `codec/message_seam.go:135-148` | `SERVICE_STATUS` is declared **before** `Error`, as ADR-17 and ADR-19 did, and `Error`'s index moves from 10 to 11 in Go and Rust together. The golden corpus and the seam test guard it. |
-| New in v0.7. The flag ticker's `select` has four cases: shutdown, session closed, `TickChanged`, and the timer. When no clock can run out the timer is not armed and the goroutine sleeps | `transport/handlers.go:285-326` | An unarmed or long-sleeping ticker needs its own wake from `Restored()` (section 6). |
-| New in v0.7. `handleMove` replies for `Rejected`, `Flagged`, `Accepted` and `Accepted+Reacked`, and for no other outcome. A non-nil error becomes `ERROR{INTERNAL}` | `transport/handlers.go:526-588`; `game/pipeline.go:51-69` | `MoveOutcome` needs a new `Voided` outcome for the outage abort (section 6). |
-| New in v0.7. `handleEnding` broadcasts GAME_END whenever the command's snapshot says `Ended`, for resign and abort (it re-reads the state) and for every draw and takeback result | `transport/handlers.go:608-692` | Resign and the draw and takeback commands are answered by the outage abort with no new handler code. |
-| New in v0.7. `NewSession` returns an error if `CmdStartClock` fails, and `CmdStartClock` sets `ClockStarted` only for a `Live` game that has not started its clock | `session/session.go:187-192`; `game/pipeline.go:191-197` | `NewSession` must accept `ErrNoProof`, and something must start the clock later (section 6). |
+| New in v0.7. The flag ticker's `select` has four cases: shutdown, session closed, `TickChanged`, and the timer. When no clock can run out the timer is not armed and the goroutine sleeps | `transport/handlers.go:362-379` | An unarmed or long-sleeping ticker needs its own wake from `Restored()` (section 6). |
+| New in v0.7. `handleMove` replies for `Rejected`, `Flagged`, `Accepted` and `Accepted+Reacked`, and for no other outcome. A non-nil error becomes `ERROR{INTERNAL}` | `transport/handlers.go:543-631`; `game/pipeline.go:51-69` | `MoveOutcome` needs a new `Voided` outcome for the outage abort (section 6). |
+| New in v0.7. `handleEnding` broadcasts GAME_END whenever the command's snapshot says `Ended`, for resign and abort (it re-reads the state) and for every draw and takeback result | `transport/handlers.go:651-729` | Resign and the draw and takeback commands are answered by the outage abort with no new handler code. |
+| New in v0.7. `NewSession` returns an error if `CmdStartClock` fails, and `CmdStartClock` sets `ClockStarted` only for a `Live` game that has not started its clock | `session/session.go:205-210`; `game/pipeline.go:191-197` | `NewSession` must accept `ErrNoProof`, and something must start the clock later (section 6). |
 
 ## 1. What the player gets
 
@@ -83,7 +87,7 @@ continue.
   must slew clocks.
 - A move that reached the game's actor before the outage and then waits on the
   store gets today's `ERROR{INTERNAL}` after the 10 s command timeout
-  (`session/session.go:131`, `transport/handlers.go:531`), and the client
+  (`session/session.go:138`, `transport/handlers.go:578`), and the client
   resyncs. That window is not covered by the pause rule.
 - The lease probes the event table only. A throttled index table, an engine
   failure or one poisoned game partition can still fail a game while the lease
@@ -225,7 +229,7 @@ suspect gap.
    When adoption completes, the next renewal sets `Ready = true`, publishes the
    proof, and then closes `Restored()` (section 7 gives the order). An adoption
    that runs longer than T aborts every live game, like any gap. This supersedes
-   the `OwnerClaimed.gap_ms` credit of GS-8 (§6.4, line 257) for stage 1; stage 2
+   the `OwnerClaimed.gap_ms` credit of GS-8 (§6.4, line 353) for stage 1; stage 2
    must scope it by owner (section 12).
 
 **First deploy of this build.** Live games exist and no lease does. The
@@ -262,13 +266,13 @@ today.
 
 The fold and the stored events do not change. `LastChangeTS` stays a real
 timestamp, set by `ClockStarted`, `MovePlayed` and `TakebackRewound`
-(`game/statemachine.go:390,424,622`), and `ClockAfterMs` is stored per move as
+(`game/statemachine.go:401,435,633`), and `ClockAfterMs` is stored per move as
 today.
 
 | Function today | Change |
 |---|---|
-| `State.ElapsedMs(nowMs)` (`game/statemachine.go:185`) | Takes `g Gaps`: `max(0, (nowMs - LastChangeTS) - g.Overlap(LastChangeTS, nowMs))`. Its three callers pass the snapshot's gaps: the move charge (`game/pipeline.go:274`), `firstMoveTimedOut` (`:352`) and `sideToMoveFlagged` (`:398`). |
-| `State.ClocksAt(nowMs, tc)` (`game/statemachine.go:196`) | Takes `g Gaps` and passes it to `ElapsedMs`. |
+| `State.ElapsedMs(nowMs)` (`game/statemachine.go:193`) | Takes `g Gaps`: `max(0, (nowMs - LastChangeTS) - g.Overlap(LastChangeTS, nowMs))`. Its three callers pass the snapshot's gaps: the move charge (`game/pipeline.go:274`), `firstMoveTimedOut` (`:352`) and `sideToMoveFlagged` (`:398`). |
+| `State.ClocksAt(nowMs, tc)` (`game/statemachine.go:204`) | Takes `g Gaps` and passes it to `ElapsedMs`. |
 | `NextTickMs(s, opts)` (`game/pipeline.go:361`) | Takes `g Gaps`. Both deadlines (`:371,382`) start at `d = LastChangeTS + limit + 1`. Let `L = LastChangeTS`. Walk the gaps in order of start, clip each to `[max(g1, L), g2)`, skip an empty clip, and for each one with `g1' < d` set `d = d + (g2 - g1')`. A gap that starts exactly
 at `d` does not move it: `ElapsedMs` at `d` overlaps that gap by 0 ms and flags
 at `d`. One pass. This covers a gap that lies wholly between `L` and `d`, a gap that starts before `L`, and adjacent gaps, because `d` grows as the walk goes on. A gap only pushes a deadline later, so a timer that fired early just finds nothing to do, and the session republishes (`session/session.go:97`). |
@@ -280,7 +284,7 @@ at `d`. One pass. This covers a gap that lies wholly between `L` and `d`, a gap 
   fall outside `[LastChangeTS, now]`.
 - **Creation time.** `GameCreated` carries no timestamp, and adding one would
   change a frozen event. GS-8 step 2 makes game ids UUIDv7 (today UUIDv4,
-  `matchmaking/create.go:163`). The registry reads `CreatedMs` from the id and
+  `matchmaking/create.go:194`). The registry reads `CreatedMs` from the id and
   passes it in `session.Config`. A game created before GS-8 step 2 has a
   UUIDv4 id, and its `CreatedMs` is **0**, so the abort rule treats it as
   having lived through every gap. That is safe, because every gap is clipped to
@@ -307,7 +311,7 @@ Snapshot{ RenewedMs, Gaps, LongRealStartMs, Enabled, Ready, Superseded }
 It is replaced after every committed renewal and every lease reread. The
 session reads it with `Config.Service.Snapshot()` (new) and passes it to
 `Decide` as a new argument. `exec` already reads `nowMs` again on every retry
-(`session/session.go:220`). It now takes a new snapshot first on every retry,
+(`session/session.go:255`). It now takes a new snapshot first on every retry,
 then reads `nowMs`, so a pause between the two makes the proof look older,
 never fresher.
 
@@ -369,24 +373,24 @@ and the move was not processed. `Decide` sets it for `CmdMove`, and `handleMove`
 adds `case out.Voided: s.broadcastGameEnd(p.GameID)` beside `Flagged`, and the
 comment on `MoveOutcome` ("exactly one of Accepted / Rejected / Flagged") adds
 `Voided`
-(`transport/handlers.go:526-588`). Without it a MOVE gets no reply, because
+(`transport/handlers.go:543-631`). Without it a MOVE gets no reply, because
 `handleMove` has no case for an outcome with no flag set. The ticker, the draw
 and takeback handlers, resign and abort already reply from the state.
 
 **`ErrNoProof` is an outcome, not a failure.**
 - `exec` returns it unchanged. It is not a write error, so it never sets
-  `stale` (`session/session.go:240-256`).
+  `stale` (`session/session.go:280-286`).
 - `handleMove` maps it to `MOVE_REJECTED{SERVER_BUSY}` (section 7).
 - `handleEnding` maps it to `ERROR{SERVER_BUSY}` for a takeback accept.
 - The flag ticker does not count it as an error or log it
-  (`transport/handlers.go:335-346`). Its loop changes in five ways:
+  (`transport/handlers.go:390-400`). Its loop changes in five ways:
   1. **No lost wakeup.** At the top of every iteration it takes
      `r := node.Restored()` **before** it reads `NextTick` and runs
      `TickGameOver`. `Restored()` returns the current channel, which is closed
      once on each restoration and then replaced. A restoration that lands after
      the read closes `r`, so the ticker cannot sleep through it.
   2. **`r` is a case of the `select` in every state**, armed or not
-     (`transport/handlers.go:285-326`). An idle game whose clock cannot run out
+     (`transport/handlers.go:362-379`). An idle game whose clock cannot run out
      still wakes, so a game voided by a long gap is ended, and a game whose
      deadline moved is re-armed.
   3. **Bounded wake.** A wake on `r` waits a random delay in a window of
@@ -399,14 +403,14 @@ and takeback handlers, resign and abort already reply from the state.
      `TickGameOver` returns `ErrNoProof`, the loop does **not** go back to the
      top. It waits on the `r` it took **before** that failed check, with no
      timer armed, plus a fallback `retryAt = now + iv` (one tick interval,
-     `handlers.go:380-386`'s "never spin" rule extended to this path). A
+     `transport/handlers.go:436-441`'s "never spin" rule extended to this path). A
      restoration that landed after `r` was taken has already closed it, so the
      wait returns at once; a wake that is somehow missed costs one interval.
      Today's guard runs only after a nil error, so without this rule a due,
      past deadline would re-arm with `wait = 0` and call `TickGameOver` in a hot
      loop for the whole pause, once per game.
   5. **A wake on `r` falls through.** Today only `t.C` falls through to the
-     check, and `TickChanged` does `continue` (`handlers.go:320-324`). A wake on
+     check, and `TickChanged` does `continue` (`transport/handlers.go:373-378`). A wake on
      `r` runs `EnsureClockStarted` and then the check, as the timer does.
 - **`Restored()` is an atomic swap, then close.** `Node` holds the channel in an
   atomic pointer. A restoration stores a new channel and then closes the one it
@@ -426,7 +430,7 @@ and takeback handlers, resign and abort already reply from the state.
   idle game has no running clock because its clock is unstarted or its mover is
   frozen by the gap. The test measures the write rate.
 - `NewSession` runs `CmdFinishHalfTerminal` and then `CmdStartClock`
-  (`session/session.go:187-192`). Today any error from either fails the build.
+  (`session/session.go:205-210`). Today any error from either fails the build.
   v0.7 changes it: `errors.Is(err, game.ErrNoProof)` from `CmdStartClock` is not
   an error, and the session is returned with its clock not started.
 - **Starting the clock later.** A session whose clock is not started has no
@@ -446,19 +450,19 @@ signatures change, and they are edited to pass empty gaps and a nil snapshot.
 ## 7. Serving, pausing, and the client's pending move
 
 **The server never holds a command.** `Handle` routes each frame inline
-(`transport/dispatch.go:141-150`), so a parked command would block the same
+(`transport/dispatch.go:163-196`), so a parked command would block the same
 connection's resign and resync frames. A command the server cannot decide is
 answered at once:
 - `MOVE` with no proof: `MOVE_REJECTED{reason: SERVER_BUSY}` with the current
   ply. `Decide` returns `ErrNoProof` before any write and `handleMove` maps it, so
   the move was **not applied**.
 - `TAKEBACK_ACCEPT` with no proof: `ERROR{SERVER_BUSY}`, through
-  `mapSessionErr` (`transport/handlers.go:732`).
+  `mapSessionErr` (`transport/handlers.go:771`).
 - `SEEK` with no proof: `ERROR{SERVER_BUSY}`. The check sits next to the
-  rated-play gate (`transport/handlers.go:123`), before any pool lookup. **This
+  rated-play gate (`transport/handlers.go:124`), before any pool lookup. **This
   is the only creation path.** `matchmaking.Seek` is called only from
-  `handleSeek` (`transport/handlers.go:156`), it creates a game only inside that
-  call (`matchmaking/create.go:142,162`), and no background goroutine pairs
+  `handleSeek` (`transport/handlers.go:175`), it creates a game only inside that
+  call (`matchmaking/create.go:132,166`), and no background goroutine pairs
   queued seekers. A queued seeker is paired only by a later seeker's `Seek`,
   which is gated. A test pins that no other caller exists. A process pause
   between the gate and the append can still commit a game stamped before the
@@ -515,7 +519,7 @@ most one send in flight.
    STATE that differs arrives.
 4. **Any other reply discards the pending move and resyncs.** A
    `MOVE_REJECTED` with any reason other than `SERVER_BUSY`, and any `ERROR`
-   (including `ERROR{INTERNAL}`, "move not confirmed", `transport/handlers.go:531`)
+   (including `ERROR{INTERNAL}`, "move not confirmed", `transport/handlers.go:578`)
    for the move in flight, clears it and sends RESYNC. The STATE that comes
    back is the truth.
 5. **Never resent after a send that got no reply.** If the connection drops after
@@ -536,7 +540,7 @@ other rejection or error allows a resend.
 
 **Superseded.** A node that finds a foreign nonce on its lease (section 4)
 stops serving: it stops its listener, closes every session
-(`transport/transport.go:356`, `Registry.CloseAll`) and every connection, and
+(`transport/transport.go:379`, `Registry.CloseAll`) and every connection, and
 exits. A zombie can still decide for up to S under its last proof. The event
 store's seq condition keeps every stream consistent in that window, and
 section 1 states the residual.
@@ -582,10 +586,10 @@ AUTHENTICATE.
 
 **Who can produce it.** No command carries it. Only the rule in `Decide`
 returns it. A client `ABORT` is `CmdAbort` with the authenticated seat
-(`transport/handlers.go:629`) and always ends `TermAbort`
+(`transport/handlers.go:672`) and always ends `TermAbort`
 (`game/pipeline.go:387`).
 
-**The fold.** `knownTermination` (`game/statemachine.go:715`) adds `0x0B`.
+**The fold.** `knownTermination` (`game/statemachine.go:726`) adds `0x0B`.
 `State` gains `prevSystemAbort bool`. `Evolve` sets it on `Aborted{0xFF}` and
 clears it on every other event. `applyGameEnded` accepts `ABORT_OUTAGE` only
 when it is set and the result vector is all draws. The existing first-move
@@ -597,13 +601,13 @@ abort also writes `Aborted{0xFF}` (`game/pipeline.go:332`), followed by
   live session's ticker wakes, armed or not (section 6), after its jitter and
   through the abort token bucket, and sends `CmdTickFlag`. `Decide` ends the
   game, and the ticker broadcasts `GAME_END` and drops it as for any ending
-  (`transport/handlers.go:335-389`). Until then a player's own command for that
+  (`transport/handlers.go:337-443`). Until then a player's own command for that
   game gets the same abort, so the delay costs nobody a decision.
 - An abort write that fails is retried by the ticker's backoff (`:340-346`).
   Until it lands, every other command for that game hits the same rule first,
   so no move, flag or takeback gets through.
 - A rebuilt session runs `CmdStartClock` in `NewSession`
-  (`session/session.go:190`). The rule fires there, so a voided game is ended
+  (`session/session.go:208`). The rule fires there, so a voided game is ended
   before its first STATE or MOVE is served, whether or not a proof holds. The
   rule needs only stored facts.
 
@@ -614,7 +618,7 @@ ended-game view treat `0x0B` as unrated.
 **A slow deploy** longer than T aborts every live game. This follows from the
 owner's choice of T.
 
-**The join timer** (`transport/handlers.go:442`) is process-local and GS-8 arms
+**The join timer** (`transport/handlers.go:489`) is process-local and GS-8 arms
 it only for a freshly paired game (GS-8 §4.2). With the switch on, when it fires
 it waits for a fresh proof, then extends itself by the gaps' overlap since it
 was armed. It aborts only if the extended deadline has also passed and no seat
@@ -807,8 +811,8 @@ stamp; abort rule after the proof check; abort rule skipped for `CmdMove`;
 | A separate health table | It can be healthy while the event table is down, so players would be flagged unfairly. |
 | A Lichess-style fixed bonus | It cannot cover a crash, and it gives one side time the other never gets. |
 | A cumulative credit cap that aborts (v0.3) | It breaks I3 at the boundary and answers a problem exact credit does not have. |
-| The server holds a move in a gate (v0.4, v0.5) | `Handle` routes inline (`transport/dispatch.go:150`), so the gate needed its own queue, ordering rules, a deadline and a bound, and each review found a hole in them. The player gets the same result when the client holds the move (section 7). |
-| Enqueuing the outage abort before the gate opens (v0.5) | The command channel is unbuffered (`session/session.go:169`), so nothing is enqueued before a sender blocks, and a failed abort let play through. A rule in `Decide` has neither problem. |
+| The server holds a move in a gate (v0.4, v0.5) | `Handle` routes inline (`transport/dispatch.go:194`), so the gate needed its own queue, ordering rules, a deadline and a bound, and each review found a hole in them. The player gets the same result when the client holds the move (section 7). |
+| Enqueuing the outage abort before the gate opens (v0.5) | The command channel is unbuffered (`session/session.go:176`), so nothing is enqueued before a sender blocks, and a failed abort let play through. A rule in `Decide` has neither problem. |
 | Resign exempt from the outage abort (v0.6) | It contradicted "a voided game's resign is a no-op" and would end a game the server could not run with a decisive, rated result (section 6). |
 | Publishing proof while adopted games are still being built (v0.6) | Those players' clocks ran with no session and nobody credited them. Adoption is now part of the start gap (section 4). |
 | Reading `CancellationReasons` to classify a failed renewal (v0.5) | `appendTx` does not request the old item (`store/index.go:101-160`), and a backward step fails the condition with the node's own nonce. Reading the lease back answers both. |
@@ -838,7 +842,7 @@ exemption; a suspect gap credits and never aborts.
 
 ## 13. Build order
 
-Each step is one PR with its tests. Step 1 needed GS-8 stage 1 step 2 merged (done: #230, #232, #233, #234), and it begins by re-checking every citation in this spec against main.
+Each step is one PR with its tests. Step 1 needed GS-8 stage 1 step 2 merged (done: #230, #232, #233, #234). Its citation re-check is done (header, 2026-11-30).
 1. **Store and service record.** `ReadLease`, `ReadGaps`, `Renew` on
    `store.Store`, `MemStore` and the fake; the `service` package's renewal
    loop, read-back, suspect classification, start rules and seeding command;
