@@ -296,8 +296,8 @@ It is written here so stage 1 does not close any door.
   taker folded. If another claim landed first, the append conflicts and the
   taker defers.
 - **Rollout.** The claim is safety-relevant, so a node must never skip it as an
-  unknown event. A fail-closed rule for safety-relevant types lands first (#187 shipped
-  only the typed error; the rest is unbuilt), no node writes a claim until every node reads it, and rollback below
+  unknown event. A fail-closed rule for safety-relevant types lands first (#263; #187
+  shipped only the typed error), no node writes a claim until every node reads it, and rollback below
   that point is a one-way door. It needs a new event code, a PROTOCOL §4A row
   under ADR-19, golden vectors and the TS, Swift and Kotlin decoders. Other
   stream readers (rating, archive, replay) get the same tolerance.
@@ -502,8 +502,7 @@ The harness needs fake membership and partition injection first (plan step 3).
   event on a rollback, a one-way door at launch. The rollout needs a fail-closed rule for
   safety-relevant event types first (§6.1). Issue #187 is closed: only its typed
   `ErrUnknownEvent` part shipped (#260). The safety-relevant versus skippable
-  split is not built and has no open issue; it needs one, and its own owner
-  decision.
+  split is not built and is tracked as #263; it needs its own owner decision.
 - **D3. DECIDED.** Redis loss never stops play. The alternative (self-fence
   after a refresh gap) pauses every game on every Redis blip. The cost accepted:
   a node that dies during a Redis outage leaves its games frozen until
