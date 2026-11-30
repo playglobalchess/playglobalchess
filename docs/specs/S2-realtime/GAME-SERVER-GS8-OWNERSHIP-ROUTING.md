@@ -6,9 +6,9 @@
 | Owner | S2 Real-time |
 | Status | DRAFT |
 | Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended) and built (#226, #230, #232, #233, #234, #236, #237). Stage 2 is not approved. |
-| Version | 0.4 (v0.3 plus drift corrections to the stage 1 build, §13) |
-| Last updated | 2026-11-30 |
-| Fixes (issues) | #98 (stage 1 restart half, stage 2 failover half), #173 (stage 2); #203 is their acceptance test |
+| Version | 0.5 (v0.4 plus the ended-game summary, §14) |
+| Last updated | 2026-12-01 |
+| Fixes (issues) | #98 (stage 1 restart half, stage 2 failover half), #173 (stage 2); #203 is their acceptance test; #175 (§14) |
 | Depends on | GS-3 (session), GS-4 (event store, seq-conditional append), GS-5 (Redis pool), GS-6 (transport), GS-7 (fold) |
 | Gates it feeds | G-E (scale proven). XII.2 launch bar: chaos test with zero in-progress-game loss. |
 
@@ -521,3 +521,123 @@ v0.4 changes no decision. It corrects stage 1 text that the build (#230 to
   the refusal and row-deletion rules of #234; the claim that a refused login
   stops a second SEEK is removed (no such guard exists, #105).
 - §5: acceptance status. §7: the PRs that built step 2.
+
+## 14. v0.5: the ended-game summary (#175)
+
+**Problem.** A RESYNC or a duplicate MOVE for an ended game runs `loadEnded`
+(`transport/transport.go:418`): one `game_events` read of the whole stream, then
+`FoldWithEngine` (an engine call per ply). The seat check runs before the fold
+(`transport.go:427-436`), so only a seated user pays it, and each connection has
+20 lookups per minute (`ended.go:223`). The cost per game is O(plies) with no
+way to avoid it, on every node, after every restart.
+
+**What Lichess does** (lila master, read 2026-12-01). A finished game is one
+MongoDB document read by id (`GameRepo.game`, `GameRepo.scala`) holding status,
+winner, turns and clock data. For standard chess the moves are stored as one
+Huffman-encoded move list, and `PgnStorage.Huffman.decode` returns moves, board,
+last move and half-move clock in one library call
+(`modules/game/src/main/PgnStorage.scala`). It stores no event log, so it has
+no fold to avoid. Lichess rate-limits the finished-game web page per user
+(`limit.anyPageByUser`, `app/controllers/Round.scala`). Not verified: the
+internals of the Java `Encoder`, any limit on socket-side lookups, and all of
+Chess.com (closed source). Our event log is the difference: we need a stored
+final form that the log does not give for free.
+
+**Decision (owner, 2026-12-01): option A.** Write a summary of the ended game
+in the same atomic write as `GameEnded`. Readers use it and fall back to the
+fold. Option B (a per-node cache) was rejected: it leaves the first lookup of
+every game on every node as a fold.
+
+### 14.1 Where it lives
+
+An attribute on the `game_events` item that holds the `GameEnded` event. It is
+the same table, the same item and the same write as the ending, so there is no
+fifth table, no new IaC and no extension of ADR-16 beyond what D1 approved.
+`Load` ignores the attribute, so every reader that does not know it is
+unchanged, and an older node reading the stream is unaffected.
+
+The store learns it through `AppendIndexed`: a new `IndexOp` kind
+`IndexEndedSummary` carries the encoded bytes. The store attaches them to the
+event item with `GameEnded` in the same transaction. A write with the index off
+(plain `Append` or `AppendBatch`) writes no summary, as today. That includes
+the plain-write fallback after a deterministic index refusal (§4.3), because a
+game must always be able to end.
+
+New read: `IndexedStore.EndedSummary(ctx, streamID)` returns the bytes and
+whether the stream has an ended item with the attribute. It queries the
+stream from the end (descending, `ConsistentRead`), at most 8 items, and stops at
+the first item with the attribute. Events can follow `GameEnded` (`RatingApplied`
+is appended after it), so the last item is not always the one. Finding none in 8
+items means no summary, and the reader folds. MemStore implements the same.
+
+### 14.2 What it holds
+
+`game.EndedSummary`, built by one pure function `Summarize(State)` from the
+folded state at the ending, so there is one definition and the session, the
+repair path and the tests all call it. Encoded as JSON in a binary attribute,
+first field `v` (version, 1 today).
+
+- Identity: `PoolID`, `Rated`, `TimeControl`, `Players` and `Seats` (the seat
+  check needs the user ids, so a reader needs no `PlayerJoined`).
+- The `SnapshotOf` inputs for an ended game: `Ply`, `TurnIdx`, `CurFEN`,
+  `Clock`, `Termination`, `ResultVector`, `NextSeq`, `LastChangeTS`,
+  `ClockStartedSet`, `LastMoveUCI`.
+- The last two `PlyEntry` values (seat, UCI, clock after, seq, FEN, Zobrist,
+  terminal), or fewer when the game has fewer plies.
+
+Size is under 1 KB for standard chess. It does not hold the move list.
+
+### 14.3 How readers use it
+
+`loadEnded` reads the summary first.
+
+- **Hit** (version known, seat found in `Players`): RESYNC, the missed-ending
+  push and `EndedView` build the snapshot from it with no stream read and no
+  fold. Not seated: the same "not mine" answer as today.
+- **Duplicate MOVE** (`EndedMove`): a resend of ply `p` is answered from the
+  summary only when `p` is `Ply` or `Ply-1`. A client's unacknowledged move is
+  its own, and the opponent can add at most one ply after it, so these are the
+  plies a client can resend. Any other ply folds as today. The summary path
+  returns the same `MoveOutcome` that `decideMove` returns for the same input
+  (`game/pipeline.go:270-284`); a test pins this.
+- **Miss** (no attribute within 8 items, unknown `v`, or a decode error): fold
+  as today. A decode error is logged. A game that ended before this ships, a
+  game ended with the index off, and the half-terminal repair of an old game
+  all take this path. Reads never write: no lazy write-back.
+- A summary that disagrees with the stream is a bug, not an input. It is
+  guarded by the test below. Nothing re-checks it at run time, because the
+  point is to avoid the fold. If the summary is ever wrong, the repair is to
+  bump `v`, which sends every reader to the fold.
+
+### 14.4 Writes
+
+Every write that contains `GameEnded` already goes through `AppendIndexed`
+with the ending ops (§4.3). It gains one more op, `IndexEndedSummary`, built
+from the state after the ending events. That covers resign, flag, mate,
+agreement, abort, `ABORT_OUTAGE` and the lone `GameEnded` of
+`decideFinishHalfTerminal`. A deterministic refusal falls back to the plain
+write, with no summary and no failure.
+
+### 14.5 Tests
+
+- For every ending kind, `Summarize(fold(stream))` equals the summary written,
+  and a snapshot built from the summary equals one built from the fold. Break
+  check: dropping each field fails a test.
+- A duplicate MOVE for plies `Ply`, `Ply-1` and earlier, on a game ended by
+  mate, flag, resign and abort, gives the same outcome from the summary and
+  from the fold.
+- A stream with no summary, an unknown `v` and a corrupt attribute all fold.
+- A store test that `Load` returns the same events with and without the
+  attribute, and that the attribute is written in the same transaction (a
+  failing transaction leaves neither).
+- A transport test that a RESYNC of an ended game reads no stream and calls no
+  engine on a hit.
+
+### 14.6 Not in this change
+
+- Per-user and per-IP limits on lookups (acceptance criterion 2 of #175). That
+  is #104, which needs the edge. The per-connection budget stays.
+- A summary for games that ended before this ships. They fold on every lookup.
+- Using the summary for the live-game index or for stage 2.
+- Rollout: an older node ignores the attribute, so a rolling deploy needs no
+  ordering. A rollback loses nothing, since the stream is unchanged.
