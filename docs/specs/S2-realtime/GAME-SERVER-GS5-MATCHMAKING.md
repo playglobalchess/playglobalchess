@@ -5,8 +5,8 @@
 | Spec ID | SPEC-S2-GAME-SERVER-GS5 (implementation slice of SPEC-S2-GAME-SERVER §3.4) |
 | Owner | S2 Real-time |
 | Status | REVIEW |
-| Version | 0.1 |
-| Last updated | 2026-10-15 |
+| Version | 0.2 |
+| Last updated | 2026-11-30 |
 | Implements (master IDs) | X-2, F-01.3 (matchmaking), ADR-10 (Redis = ephemeral), ADR-12 |
 | Depends on | SPEC-S2-GAME-SERVER (RATIFIED §3.4); GS-4 (the durable `game.EventStore` the created stream is written to, PR #47); the codec seam (`ClientMsg::Seek`, `ServerMsg::Matched`, `GameCreated`/`PlayerJoined` events — all frozen in `protocol/`) |
 | Gates it feeds | Creates the `GameCreated`+`PlayerJoined` stream the live session (GS-3) folds. A hard prerequisite for the F-01 vertical slice; makes no lettered gate green by itself. |
@@ -166,6 +166,74 @@ The live session (GS-3) is then constructed from the durable stream exactly as i
 is for a reconnect — matchmaking has no special handoff beyond the committed
 events.
 
+### 3.5 One live game per user (#105)
+
+**Decision (owner, 2026-11-30): follow Lichess.** A SEEK is refused while the user
+has an *engaged* live game. Lichess applies this at seek creation
+(`NoPlaybanOrCurrent` then `NoCurrentGame`, `app/controllers/Setup.scala` and
+`app/http/CtrlFilters.scala`; it replies 403 "You are already playing
+<opponent>"). The predicate is `isMyTurnOrJustMoved`
+(`modules/round/src/main/RoundGame.scala:37-40`): the game is started and
+playable, and it is either the user's turn or the last move was less than 15 s
+ago. Lichess looks at real-time games against humans only (`playingRealtimeNoAi`).
+
+**Engaged, for us.** A live game the user is seated in, not ended, where either
+(a) `State.TurnIdx` is the user's seat, or (b) the last move was less than 15 s
+ago. The last-move time is `State.LastChangeTS` (set by `ClockStarted`, each
+`MovePlayed` and each takeback: `game/statemachine.go:401, 435, 633`); while
+`ClockStartedSet` is false it is `game.GameCreatedMs(gameID)` (`game/gameid.go:25`).
+The 15 s figure is Lichess's; we adopt it as `engagedWindow`.
+
+**Consequence, stated plainly.** This is not "one live game at a time". A user
+whose opponent has been thinking for more than 15 s may start a second game, as on
+Lichess. Hard cap: none in this slice (Lichess's `maxPlayingRealtime = 100` guards
+correspondence seeks and is not relevant while we have no daily pools, #178).
+
+**Where it runs.** `transport.handleSeek`, after the pool and time-control checks
+and before any enqueue. It reads `Server.userGames[uid]` and each registered
+session's `StateSnapshot`. That set is complete for an authenticated user on this
+node because a login whose index lookup fails is refused (GS-8 §4.4,
+`transport/reconnect.go`), so a user is never authenticated with a live game the
+node does not know. A game whose session cannot be read counts as engaged (fail
+closed) and the SEEK is refused with INTERNAL.
+
+**One pending seek per user.** A new SEEK from a user who already has a pending
+seek, in any pool and on any connection, cancels the old one and enqueues the new
+one (Lichess `LobbySyncActor`: `hookRepo.bySri(hook.sri).foreach(remove)`). A
+double click is therefore one seek, not an error. The transport records
+`user -> (pool_id, seek_id)` under `userMu`, passes the `seek_id` into
+`Matchmaker.Seek`, and calls `SeekPool.Cancel` on replacement and when the owning connection
+closes; MATCHED clears the record (the pool's `Remove` already dropped the seek). Today nothing calls `Cancel` (the §5 row "Seeker
+disconnects while waiting" is not yet true; a Redis seek lingers for `seekTTL`,
+`matchmaking/redis.go:34`); this slice adds the caller.
+
+**Refusal reply.** `ERROR{PROTOCOL_VIOLATION}` with the text "already in a game",
+logged, nothing enqueued, connection stays open. §4A.7 is frozen, so no new code
+yet; a distinct code belongs to the protocol bump (#130).
+
+**What this does not guarantee.**
+- The check is not atomic with game creation. Lichess has the same property: its
+  join path (`Biter.canJoin`) does not re-check. Because "engaged" depends on whose
+  turn it is and on the clock, it cannot be a conditional write in the opening
+  transaction (GS-8 §4.3). A SEEK that passes the check in the same instant the
+  user's pending seek is claimed can leave the user with two live games. The
+  window is the claim-to-create write (one store round trip) and the outcome is
+  two ordinary games.
+- Cross-node (GS-8 stage 2): the check must read the user's games from the
+  `user_live_games` rows and the streams they name. Not built here.
+- Still atomic, and unchanged: no game seats one user twice (#227; `sameUser`,
+  `matchmaking/matchmaking.go:137`, and the memory pool).
+
+**Scope.** Live (clocked, real-time) formats only. Daily play and simuls need many
+concurrent games per user and are out of scope until built (#178).
+
+**Tests required.** (1) A user on the move who SEEKs again is refused, nothing
+enqueued. (2) The same user, opponent on the move and last move 16 s ago (injected
+clock): accepted. (3) Same, last move 14 s ago: refused. (4) Two SEEKs from one
+user (also from two connections): exactly one pending seek remains, and only the
+second can pair. (5) A closed connection cancels its pending seek, on the memory
+pool and on Redis (CI). (6) No game seats one user twice with both seeks live.
+
 ## 4. Interfaces & contracts
 
 - Matchmaker exposes `Seek(ctx, Seeker) (Match, error)` and
@@ -187,6 +255,8 @@ events.
 | No compatible waiting seeker | the seeker is enqueued; `Seek` returns "no match yet" (not an error); a later counter-seek pairs it. |
 | Two nodes claim the same waiting seeker | the atomic `TryClaim` (Lua/`MULTI`) lets exactly one win; the loser retries pairing against the updated set — no double-match, no lost seeker. |
 | Seeker disconnects while waiting | `Cancel` (or the hash TTL) removes it; no stale pairing. |
+| SEEK while engaged in a live game (§3.5) | refused with `ERROR{PROTOCOL_VIOLATION}` "already in a game"; nothing enqueued. |
+| SEEK while the user already has a pending seek (§3.5) | the old seek is cancelled and the new one enqueued; one pending seek per user. |
 | Crash BETWEEN the atomic claim and the opening AppendBatch | the claim is held but no game exists; the claim TTL lapses and both seekers re-seek. No game lost (none created). |
 | Crash BETWEEN the opening AppendBatch and the Redis Remove | the game IS created (durable truth) and reachable; the stale claims lapse via TTL. The safe direction — claim→append→remove (Q-MM6). |
 | Opening AppendBatch fails | `Release` both claims (they become pairable again); surface the error. Nothing created, nothing lost. |
@@ -279,3 +349,13 @@ events.
   than two silently-consumed seekers with no game. The lingering Redis seeks
   self-expire via TTL. Flagged for review because it is the one ordering choice
   with a durability consequence.
+- **Q-MM7 — rated seeks and the engaged window (#105).** §3.5 follows Lichess, so
+  a user can hold a second live game while the opponent in the first is thinking
+  for more than 15 s. Rated play is off (#179). **Open, owner:** before rated play
+  is enabled (gate G-B), keep this rule or refuse a rated SEEK while the user has
+  any live game. Not decided here.
+- **Q-MM8 — a second connection for the same user (#105).** `userConns` is
+  overwritten without notice, so the older connection stops receiving MATCHED.
+  **Open, owner:** close the older connection with a reason (deterministic, one
+  tab), or fan frames out to every connection of the user (Lichess allows several
+  tabs). Not decided here, not changed by §3.5.

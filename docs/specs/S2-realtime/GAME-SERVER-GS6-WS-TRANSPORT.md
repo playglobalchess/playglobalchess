@@ -130,6 +130,11 @@ takes at most two deadlines.
   durable game that fails to start. The resolver bounds every component (base
   ≤ 3 h, increment ≤ 3 min, daily ≤ 14 days, each checked before scaling to ms,
   so no overflow) and runs `clock.TimeControl.Validate`.
+- `SEEK` admission (#105, GS5 §3.5): after those checks and before enqueue, a SEEK is
+  refused with `ERROR{PROTOCOL_VIOLATION}` "already in a game" while the user has an
+  engaged live game (their turn, or a move in the last 15 s), as Lichess does. A
+  user has one pending seek: a new SEEK cancels the old one, and a closing
+  connection cancels its own.
 - `SEEK` → `matchmaker.Seek(ctx, seeker)`. On a `Match`, the transport delivers
   `MATCHED{start_state}` to BOTH seats by looking up each player's connection in
   a `userID → conn` map (bound at AUTHENTICATE) — NOT a seat→conn map, because
@@ -382,6 +387,7 @@ closed by) the §4A v1.1 amendment:
 | MATCHED seat never joins (ghost-claim) | join-timeout → abort the game (resolves the GS-5 residual). |
 | SEEK into an unknown pool, or with another pool's time control | `ERROR{PROTOCOL_VIOLATION}`, logged, no enqueue, no game (#93). |
 | Catalogue pool whose time control does not resolve (misconfiguration) | `ERROR{INTERNAL}`, logged, no enqueue, no game (#93). |
+| SEEK while engaged in a live game (#105) | `ERROR{PROTOCOL_VIOLATION}` "already in a game", logged, no enqueue (GS5 §3.5). |
 | Concurrent writes to one WS | serialized by the per-conn write pump. |
 | Peer stops reading (slow consumer) | its writes never block other handlers or the flag ticker: queue full (64) or one write past 5 s → that connection is closed; reconnect → `STATE` (#91). |
 | Reconnect to a different node | works — the Session folds from the durable stream (no node affinity). |
