@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/codec"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/matchmaking"
@@ -147,25 +148,58 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 		s.send(ctx, c, errorMsg(codec.ECInternal, "pool time control is invalid"))
 		return true
 	}
+	// One live game per user (GS-5 3.5, #105): refuse while the user is engaged
+	// in a live game. A game that cannot be read fails closed.
+	if gid, engaged, err := s.engagedGame(ctx, st.userID); err != nil {
+		log.Printf("transport: SEEK of user %s: reading game %s: %v", st.userID, gid, err)
+		s.send(ctx, c, errorMsg(codec.ECInternal, "could not check your games"))
+		return true
+	} else if engaged {
+		log.Printf("transport: SEEK refused for user %s: already in game %s", st.userID, gid)
+		s.send(ctx, c, errorMsg(codec.ECProtocolViolation, "already in a game"))
+		return true
+	}
+	// One pending seek per user: this SEEK replaces the previous one, from any
+	// connection.
 	seeker := matchmaking.Seeker{
+		SeekID:      uuid.NewString(),
 		UserID:      st.userID,
 		PoolID:      p.PoolID,
 		TimeControl: tcID,
 		Rated:       p.Rated,
 	}
+	mine := pendingSeek{poolID: seeker.PoolID, seekID: seeker.SeekID, st: st}
+	if old, had := s.swapPending(st.userID, mine); had {
+		_ = s.cancelSeek(old)
+	}
 	match, paired, err := s.mm.Seek(ctx, seeker)
 	if err != nil {
+		// It may have been enqueued before the error. Keep the record if the
+		// cancel fails, so the next replacement or the close retries it.
+		if s.cancelSeek(mine) == nil {
+			s.clearPending(st.userID, seeker.SeekID)
+		}
 		s.send(ctx, c, errorMsg(codec.ECInternal, "seek failed"))
 		return true
 	}
 	if !paired {
 		// Enqueued, waiting for a partner. No reply frame — the client waits for
-		// MATCHED (sent when a counter-seek pairs it; see below).
+		// MATCHED (sent when a counter-seek pairs it; see below). If a newer SEEK
+		// replaced this one while it was being enqueued, withdraw it now.
+		if !s.isPending(st.userID, seeker.SeekID) {
+			_ = s.cancelSeek(mine)
+		}
 		return true
 	}
 	// Paired: this connection is one seat; the other seat's connection (if its
-	// owner is connected to THIS node) gets MATCHED too. Deliver to both.
-	s.deliverMatched(ctx, c, st, match)
+	// owner is connected to THIS node) gets MATCHED too. Deliver to both. The
+	// seats are bound (so the guard sees the game) BEFORE the records clear.
+	func() {
+		s.markMatching(match) // the guard sees these users until their game is bound
+		defer s.unmarkMatching(match)
+		s.deliverMatched(ctx, c, st, match)
+	}()
+	s.clearMatched(match)
 	return true
 }
 

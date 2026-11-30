@@ -203,9 +203,20 @@ one (Lichess `LobbySyncActor`: `hookRepo.bySri(hook.sri).foreach(remove)`). A
 double click is therefore one seek, not an error. The transport records
 `user -> (pool_id, seek_id)` under `userMu`, passes the `seek_id` into
 `Matchmaker.Seek`, and calls `SeekPool.Cancel` on replacement and when the owning connection
-closes; MATCHED clears the record (the pool's `Remove` already dropped the seek). Today nothing calls `Cancel` (the §5 row "Seeker
-disconnects while waiting" is not yet true; a Redis seek lingers for `seekTTL`,
-`matchmaking/redis.go:34`); this slice adds the caller.
+closes; MATCHED clears the record (the pool's `Remove` already dropped the seek). Before this slice nothing called `Cancel` (a Redis seek lingered for `seekTTL`,
+`matchmaking/redis.go:34`); the transport now does, on its own bounded context
+(never the request's, which ends with the connection). When a cancel fails the
+record is kept so a close or replacement retries it, on the SEEK error path and in
+the on-match cleanup below; a replaced seek whose cancel fails, and a close-time
+cancel that fails, are left to the pool TTL (a self-pair is impossible, #227). When a match lands, any
+OTHER pending seek of a matched user (a replacement that raced the pairing) is
+withdrawn too, after the seats are bound, so the guard sees the new game. That
+other seek's connection is not told, so its client keeps showing "seeking" until
+it receives MATCHED or reconnects. While a pairing's session is being built (the
+game is not yet in `userGames`) its two users count as engaged (`matching`), so a
+SEEK in that window is refused. The window from the claim to the opening write
+remains open. A session that stopped is followed to the rebuilt session the
+registry holds for the same game before the game is judged gone.
 
 **Refusal reply.** `ERROR{PROTOCOL_VIOLATION}` with the text "already in a game",
 logged, nothing enqueued, connection stays open. §4A.7 is frozen, so no new code
@@ -221,6 +232,17 @@ yet; a distinct code belongs to the protocol bump (#130).
   two ordinary games.
 - Cross-node (GS-8 stage 2): the check must read the user's games from the
   `user_live_games` rows and the streams they name. Not built here.
+- A seek that is replaced or whose connection closed after a partner already
+  claimed it can still become a game: `Cancel` removes the seek and its claim but
+  does not stop the pairer's `createGame`. The player then finds the game on
+  reconnect (GS-8 4.4).
+- The guard sees the games this node holds in `userGames`: those it paired
+  (`deliverMatched`) and those restored at login (`resyncFromIndex`, at most
+  `userLiveLimit` = 8). A game paired on another node, or one whose `startGame`
+  failed after the opening was written, is not seen until the user logs in again.
+  Single-node stage 1 has neither case; GS-8 stage 2 closes the first.
+- A pending record outlives a match made on another node until the connection
+  closes or the user SEEKs again; the later cancel is a no-op.
 - Still atomic, and unchanged: no game seats one user twice (#227; `sameUser`,
   `matchmaking/matchmaking.go:137`, and the memory pool).
 

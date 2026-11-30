@@ -71,6 +71,12 @@ type Server struct {
 	// consults this to push STATE and rebind the seat -- reconnection is
 	// server-initiated because §4A has no client resync frame (Option A).
 	userGames map[string]map[string]uint8 // userID -> (gameID -> seat)
+	// pendingSeeks is each user's one waiting seek (seekguard.go, #105), guarded by
+	// userMu.
+	pendingSeeks map[string]pendingSeek
+	// matching counts, per user, pairings whose session is still being built, so
+	// the SEEK guard sees them (seekguard.go). Guarded by userMu.
+	matching map[string]int
 	// Write pump bounds (#91): frames queued per connection, and one frame's
 	// write deadline. Past either, the connection is closed.
 	outboundQueue int
@@ -101,6 +107,8 @@ func NewServer(auth Authenticator, mm *matchmaking.Matchmaker, reg *Registry) *S
 		now:           time.Now,
 		userConns:     make(map[string]Conn),
 		userGames:     make(map[string]map[string]uint8),
+		pendingSeeks:  make(map[string]pendingSeek),
+		matching:      make(map[string]int),
 		outboundQueue: defaultOutboundQueue,
 		writeDeadline: defaultWriteDeadline,
 		pools:         DefaultPools(),
@@ -156,6 +164,7 @@ func (s *Server) Handle(ctx context.Context, c Conn) {
 	c = pc
 	defer pc.CloseAfterFlush()
 	st := &connState{}
+	defer s.cancelPendingOf(st)
 	defer s.unbindAll(st, c)
 
 	// (1) AUTHENTICATE handshake — no anonymous play (§3.1, §7).
