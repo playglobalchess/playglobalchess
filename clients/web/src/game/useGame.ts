@@ -26,17 +26,21 @@
 //     retry rate low. STATE clears the flag; this hook never clears it, it
 //     only counts sends (resyncSent), and the effect keys on that count, not on
 //     every render.
-//   - move() applies the optimistic reducer dispatch BEFORE the socket send is
-//     irrelevant to ordering (both are local), but we send with ply+1 computed
-//     from the CURRENT reducer ply, read at call time, not from a stale closure.
+//   - move() only applies the optimistic reducer dispatch. The MOVE frame is
+//     written by the release effect once the reducer says it may go out
+//     (reducer.releasable), with ply_expected = the ply the move was made at + 1.
+//     A move is written at most once; see WEB-F01 section 3.6.
 
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { reduce, initialState, canOfferDraw, type GameState } from "./reducer";
+import { reduce, initialState, canOfferDraw, releasable, type GameState } from "./reducer";
 import { monotonicNow } from "./monotonic";
 
 /** RESYNC retry backoff while needsResync stays up: 1, 2, 4, 8 s, then every 8 s. */
 const RESYNC_BACKOFF_MS = 1000;
 const RESYNC_BACKOFF_CAP_MS = 8000;
+/** SERVER_BUSY retry delay for the move in flight: 1 s, doubling, capped at 8 s. */
+const MOVE_RETRY_MS = 1000;
+const MOVE_RETRY_CAP_MS = 8000;
 /** After this many RESYNCs without a STATE, the UI suggests refreshing. */
 export const RESYNC_SLOW_AFTER = 3;
 import {
@@ -109,7 +113,10 @@ export function useGame(opts: UseGameOptions): UseGameResult {
       // forbids passing an explicit `undefined` to an optional field.
       ...(opts.factory != null ? { factory: opts.factory } : {}),
       onServerMsg: (msg: ServerMsg) => dispatch({ kind: "server", msg, at: monotonicNow() }),
-      onStatus: (s) => setStatus(s),
+      onStatus: (s) => {
+        setStatus(s);
+        dispatch({ kind: "conn", status: s, at: monotonicNow() });
+      },
     });
     sockRef.current = sock;
     // DEFER the connect by a tick in the REAL-WebSocket path. React StrictMode
@@ -164,6 +171,41 @@ export function useGame(opts: UseGameOptions): UseGameResult {
     return () => clearTimeout(timer);
   }, [state.needsResync, state.gameId, state.resyncAttempts]);
 
+  // --- release the pending move (WEB-F01 section 3.6) ----------------------
+  // The reducer decides WHEN an unsent pending move may go out (`releasable`: a
+  // healthy connection, no pause, no hold, no busy back-off); this effect only
+  // writes it and reports the write. A move that was written is never written
+  // again: the reducer drops it on a drop or any other reply. The effect keys on
+  // `releasable` and the move's identity (uci, ply, busy count), so a re-render
+  // never sends twice, and moveSent turns `releasable` off at once.
+  const pm = state.pendingMove;
+  const releaseNow = releasable(state);
+  const pmKey = pm != null ? `${pm.uci}|${pm.prevPly}|${pm.busy}` : "";
+  useEffect(() => {
+    if (!releaseNow) return;
+    const s = stateRef.current;
+    const m = s.pendingMove;
+    if (m == null || s.gameId == null) return;
+    let written = false;
+    try {
+      written = sockRef.current?.move(s.gameId, m.prevPly + 1, m.uci) === true;
+    } catch {
+      written = false;
+    }
+    dispatch({ kind: written ? "moveSent" : "moveUnwritten" });
+  }, [releaseNow, pmKey]);
+
+  // After a SERVER_BUSY the move is retried after 1 s, doubling to 8 s, unless
+  // paused:false releases it first.
+  const retryWait = pm != null && !pm.sent && pm.busy > 0 && !pm.retryOk;
+  const busyCount = pm?.busy ?? 0;
+  useEffect(() => {
+    if (!retryWait) return;
+    const delay = Math.min(MOVE_RETRY_MS * 2 ** (busyCount - 1), MOVE_RETRY_CAP_MS);
+    const timer = setTimeout(() => dispatch({ kind: "moveRetry" }), delay);
+    return () => clearTimeout(timer);
+  }, [retryWait, busyCount]);
+
   // --- command surface the UI calls ----------------------------------------
   const seek = useCallback((poolId: string, timeControl: string, rated: boolean) => {
     sockRef.current?.seek(poolId, timeControl, rated);
@@ -187,11 +229,10 @@ export function useGame(opts: UseGameOptions): UseGameResult {
       (s.mySeat === 0 && s.position.turn === "w") ||
       (s.mySeat === 1 && s.position.turn === "b");
     if (!myTurn) return;
-    // Optimistic local apply, then the send with ply+1 from the CURRENT reducer
-    // ply (read at call time — move() runs in a click handler, after the mirror
-    // effect has committed the latest state).
+    // Optimistic local apply. The MOVE frame is written by the release effect
+    // above, as soon as the reducer says the move may go out (at once on a healthy
+    // connection; held while the server is paused or the connection is down).
     dispatch({ kind: "localMove", uci, at: monotonicNow() });
-    sockRef.current?.move(s.gameId, s.ply + 1, uci);
   }, []);
 
   const resign = useCallback(() => {

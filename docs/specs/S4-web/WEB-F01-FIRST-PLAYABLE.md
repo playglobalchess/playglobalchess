@@ -6,7 +6,7 @@
 | Owner | S4 Web |
 | Status | RATIFIED (owner-approved 2026-10-16; all 5 Q-S4 decided) |
 | Version | 1.0 |
-| Last updated | 2026-10-16 |
+| Last updated | 2026-11-30 (section 3.6 added: holding the move during a server problem, wire v1.4) |
 | Implements (master IDs) | F-01 (Play Online, Standard 2-seat), X-2 (via the GS-6 WS edge), X-1 (engine, via the shared codec/wasm), NFR-5 (one codec — the client binds it, never re-implements §4A), NFR-8 (accessibility), NFR-11 (i18n), ADR-9 (web = TypeScript + React), ADR-14 (one shared binary codec), §4A v1.1 (RESYNC/DRAW_OFFERED, ADR-17) |
 | Depends on | GS-6 WS transport (merged), §4A v1.1 (merged), the `codec-wasm` binding (exists). **Carries a prerequisite: a wasm MESSAGE seam (S4a) — see §3.0.** |
 | Gates it feeds | **The first time a HUMAN plays a move in a browser** — F-01's visible client. Makes no lettered gate green by itself (a *rated* game still needs G-B anti-cheat + G-C rating); it is the client half of the F-01 vertical slice whose server half is live. |
@@ -186,6 +186,49 @@ Keyboard move entry (square-to-square), ARIA grid semantics on the board,
 screen-reader announcements of moves/offers/results (NFR-8). All user-facing
 strings via an i18n layer (NFR-11); locale list is deferred (ADR-7), but no
 hard-coded strings.
+
+### 3.6 Holding the move during a server problem (wire v1.4, ADR-20)
+
+Owner decision 2026-11-27 (GS-9 section 7); built in `src/game/reducer.ts`
+(`releasable`, `pendingMove`, `paused`, `frozenAt`) and `useGame.ts`. The server
+never holds a command: with no fresh proof it answers `MOVE_REJECTED{SERVER_BUSY}`
+(the move was **not applied**) and the client holds the move.
+
+- **Status.** `SERVICE_STATUS{paused}` and the socket status belong to the
+  connection; a new connection starts with no pause. While paused, or while the
+  connection is down in a game, the clocks stop and the screen says "Server
+  problem, clocks paused." (the board and the move stay visible).
+- **Pending move.** At most one, with `sent` (a `MOVE` frame carrying it was
+  written to the socket and nothing has answered it) and `held` (made while paused
+  or disconnected). `GameSocket.move` returns whether the frame was written.
+- **Release.** A move made on a healthy connection is written at once. A held
+  move is written when a STATE shows the game at the ply and position it was made
+  on (board and side to move; `Position` keeps no castling or en passant) and the
+  latest status is not paused. The restoration order is STATE, then `paused:false`.
+  If the STATE differs the move is discarded: the game moved on (outage abort,
+  resign, takeback; after a takeback the same ply recurs, which is why the
+  position is compared too).
+- **`MOVE_REJECTED{SERVER_BUSY}`** for the move in flight: not applied; it is
+  unsent again, still shown, and written on `paused:false` or after 1 s, doubling
+  to 8 s, until `MOVE_ACCEPTED`, `GAME_END` or a STATE that differs.
+- **Anything else discards it and sends `RESYNC`:** any other `MOVE_REJECTED`
+  reason, and any `ERROR` for the move in flight (an `ERROR{SERVER_BUSY}` is about a
+  SEEK or a takeback accept and does not touch it).
+- **Never resent after a write that got no reply.** If the connection drops after
+  the frame was written, the move is discarded and the reconnect's STATE is read.
+- **Limits.** A pending move is lost if the page closes (the clock was stopped, so
+  it costs one move). A `SEEK` refused with `SERVER_BUSY` shows "The server is busy"
+  but the UI stays on "Finding an opponent" (as it did for the interim reply).
+  The clock re-anchors at `paused:false`, so it can run up to the restoration's
+  pacing window ahead of the server until the next STATE.
+  A move made between the socket's `connected` status and the reconnect's STATE is
+  held (`awaitingState`, cleared by a STATE or a new match) and checked like any
+  held move. If that STATE never comes (`UNKNOWN_GAME` is swallowed on a quiet
+  resync), the move stays held until the next STATE or `paused:false`.
+  A SERVER_BUSY whose ply is not the move's ply is ignored. A held move whose pause
+  ends with no STATE since it was made asks for a STATE. A move the socket refuses to
+  write is treated as busy and retried. A STATE that keeps the move leaves our
+  clock stopped.
 
 ## 4. Interfaces & contracts
 

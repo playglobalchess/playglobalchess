@@ -71,6 +71,10 @@ export const en = {
   "game.result.over": "Game over.",
   "error.unsupported_version": "This client is out of date — please refresh the page.",
   "error.generic": "A connection error occurred.",
+  "error.server_busy": "The server is busy. Try again in a moment.",
+  // Pause notice (GS-9 section 7, WEB-F01 section 3.5).
+  "game.paused": "Server problem, clocks paused.",
+  "game.paused.move_waiting": "Your move is waiting and will be sent when the server is back.",
 } as const;
 
 export type MessageId = keyof typeof en;

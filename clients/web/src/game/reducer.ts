@@ -11,6 +11,7 @@
 // REVERTED if the server rejects it (§3.3).
 
 import { type Position, parseFen, applyUci } from "../board/position";
+import type { ConnStatus } from "../net/GameSocket";
 import {
   type ServerMsg,
   type StateBody,
@@ -67,7 +68,30 @@ export interface GameState {
     prevPly: number;
     prevClocks: number[];
     prevClockRun: ClockRun | null;
+    /** A MOVE frame carrying it has been written to the socket and nothing has
+     * answered it yet. A move that is `sent` is never written again (PROTOCOL
+     * section 5, v1.4); one that is not `sent` is unsent and may be released. */
+    sent: boolean;
+    /** Made while the server was paused or the connection was down, or left
+     * unsent by a drop: it is released only when a STATE shows the game still
+     * stands at the ply and position it was made on (WEB-F01 section 3.6). */
+    held: boolean;
+    /** MOVE_REJECTED{SERVER_BUSY} answers for it so far (sets the retry delay). */
+    busy: number;
+    /** After a SERVER_BUSY, set by paused:false or by the retry timer. */
+    retryOk: boolean;
   } | null;
+  /** The connection is up (GameSocket status). A move made while it is down is held. */
+  connected: boolean;
+  /** The server last told this connection SERVICE_STATUS{paused:true}. Reset by a
+   * reconnect: the status belongs to the connection (GS-9 section 7). */
+  paused: boolean;
+  /** While paused or disconnected: the local monotonic time the clocks froze, or
+   * null. displayClocks counts no time after it. Display only. */
+  frozenAt: number | null;
+  /** A reconnect happened in a game and no STATE has arrived since: a move made
+   * now is held, because nothing yet says where the game stands (WEB-F01 3.6). */
+  awaitingState: boolean;
   /** A pending draw offer FROM the opponent (DRAW_OFFERED), awaiting our accept/decline. */
   drawOffer: DrawOffer | null;
   /** Our own draw offer is pending (GS-7 §6.4). */
@@ -111,6 +135,10 @@ export const initialState: GameState = {
   clocks: [],
   clockRun: null,
   pendingMove: null,
+  connected: true,
+  paused: false,
+  frozenAt: null,
+  awaitingState: false,
   drawOffer: null,
   myDrawOffered: false,
   myLastDrawOfferPly: null,
@@ -135,6 +163,10 @@ export type Action =
   | { kind: "localRequestTakeback" }
   | { kind: "localDeclineTakeback" }
   | { kind: "resyncSent" } // the hook sent a RESYNC for needsResync
+  | { kind: "conn"; status: ConnStatus; at: number } // the socket's status changed
+  | { kind: "moveSent" } // the hook wrote the pending MOVE frame to the socket
+  | { kind: "moveUnwritten" } // the socket refused the write: treat as a busy answer
+  | { kind: "moveRetry" } // the SERVER_BUSY retry timer fired
   // `at` is the local monotonic time (ms) the action happened: the clock anchor
   // (#112). REQUIRED, so a dispatch path that forgets it is a type error rather
   // than an anchor at 0 that silently shows the running clock as 0:00.
@@ -145,7 +177,7 @@ export type Action =
 export function reduce(state: GameState, action: Action): GameState {
   switch (action.kind) {
     case "seek":
-      return { ...initialState, phase: "seeking", rated: action.rated ?? null };
+      return { ...initialState, ...connScoped(state), phase: "seeking", rated: action.rated ?? null };
 
     case "localOfferDraw":
       // An offer while the opponent's is pending IS the accept (GAME_END follows).
@@ -163,6 +195,45 @@ export function reduce(state: GameState, action: Action): GameState {
 
     case "resyncSent":
       return state.needsResync ? { ...state, resyncAttempts: state.resyncAttempts + 1 } : state;
+
+    case "conn": {
+      const connected = action.status === "connected";
+      if (connected === state.connected) return state;
+      let next: GameState = { ...state, connected };
+      if (connected && state.phase === "playing" && state.gameId != null) next.awaitingState = true;
+      if (!connected) {
+        // The status belongs to the connection: a new one starts with none.
+        next.paused = false;
+        const pm = state.pendingMove;
+        if (pm != null && pm.sent) {
+          // Written, then the connection dropped with no reply: it may have
+          // landed. Never resent; the reconnect's STATE is the truth (PROTOCOL
+          // section 5, v1.4).
+          next = discardPending(next);
+        } else if (pm != null) {
+          next.pendingMove = { ...pm, held: true, retryOk: false };
+        }
+      }
+      return refreeze(next, action.at);
+    }
+
+    case "moveSent": {
+      const pm = state.pendingMove;
+      if (pm == null || pm.sent) return state;
+      return { ...state, pendingMove: { ...pm, sent: true, retryOk: false } };
+    }
+
+    case "moveUnwritten": {
+      const pm = state.pendingMove;
+      if (pm == null || pm.sent) return state;
+      return { ...state, pendingMove: { ...pm, busy: pm.busy + 1, retryOk: false } };
+    }
+
+    case "moveRetry": {
+      const pm = state.pendingMove;
+      if (pm == null || pm.sent || pm.retryOk) return state;
+      return { ...state, pendingMove: { ...pm, retryOk: true } };
+    }
 
     case "localMove": {
       // Optimistic: show the move now, remember how to revert. Only legal while
@@ -203,6 +274,12 @@ export function reduce(state: GameState, action: Action): GameState {
           prevPly,
           prevClocks: state.clocks,
           prevClockRun: state.clockRun,
+          sent: false,
+          // Made while the server is paused or the connection is down: shown, not
+          // sent, and released only by a STATE that matches (WEB-F01 section 3.6).
+          held: state.paused || !state.connected || state.awaitingState,
+          busy: 0,
+          retryOk: false,
         },
         lastReject: null,
       };
@@ -215,13 +292,81 @@ export function reduce(state: GameState, action: Action): GameState {
 
 /** The clocks to SHOW at local monotonic time `now`: the running seat's value
  * minus the time since its anchor, clamped at 0. Display only (#112). */
-export function displayClocks(s: Pick<GameState, "clocks" | "clockRun">, now: number): number[] {
+export function displayClocks(
+  s: Pick<GameState, "clocks" | "clockRun"> & { frozenAt?: number | null },
+  now: number,
+): number[] {
   const out = s.clocks.slice();
   const run = s.clockRun;
+  // While the server is paused or the connection is down no time is counted
+  // after the moment the clocks froze (WEB-F01 section 3.6).
+  const t = s.frozenAt != null ? Math.min(now, s.frozenAt) : now;
   if (run != null && run.seat < out.length) {
-    out[run.seat] = Math.max(0, (out[run.seat] ?? 0) - Math.max(0, now - run.since));
+    out[run.seat] = Math.max(0, (out[run.seat] ?? 0) - Math.max(0, t - run.since));
   }
   return out;
+}
+
+/** The fields that belong to the connection, not to a game: kept across a new SEEK or MATCHED. */
+function connScoped(s: GameState): Pick<GameState, "connected" | "paused" | "frozenAt"> {
+  return { connected: s.connected, paused: s.paused, frozenAt: s.frozenAt };
+}
+
+/** Freeze the shown clocks when the server pauses or the connection drops, and
+ * thaw them (re-anchored at `at`) when neither holds any more. */
+function refreeze(s: GameState, at: number): GameState {
+  const frozen = s.paused || !s.connected;
+  if (frozen && s.frozenAt == null) return { ...s, frozenAt: at };
+  if (!frozen && s.frozenAt != null) {
+    const pm = s.pendingMove;
+    return {
+      ...s,
+      pendingMove:
+        pm == null
+          ? pm
+          : {
+              ...pm,
+              prevClocks: displayClocks({ clocks: pm.prevClocks, clockRun: pm.prevClockRun, frozenAt: s.frozenAt }, at),
+              prevClockRun: pm.prevClockRun != null ? { seat: pm.prevClockRun.seat, since: at } : null,
+            },
+      clocks: displayClocks(s, at),
+      clockRun: s.clockRun != null ? { seat: s.clockRun.seat, since: at } : null,
+      frozenAt: null,
+    };
+  }
+  return s;
+}
+
+/** Drop the pending move and show the position, ply and clocks from before it. */
+function discardPending(s: GameState): GameState {
+  const pm = s.pendingMove;
+  if (pm == null) return s;
+  return {
+    ...s,
+    position: pm.prevPosition,
+    ply: pm.prevPly,
+    clocks: pm.prevClocks,
+    clockRun: pm.prevClockRun,
+    pendingMove: null,
+  };
+}
+
+/** Same board and side to move. Position keeps no castling or en-passant state
+ * and no FEN after a move, so this is all a client can compare. */
+export function samePosition(a: Position, b: Position): boolean {
+  return a.turn === b.turn && a.board.length === b.board.length && a.board.every((sq, i) => sq === b.board[i]);
+}
+
+/** Whether the unsent pending move may be written to the socket now (WEB-F01
+ * section 3.6). Pure: the hook sends when this turns true and then dispatches
+ * moveSent. A move made on a healthy connection is released at once; a held
+ * one waits for a matching STATE; one the server refused as busy waits for
+ * paused:false or its retry timer. */
+export function releasable(s: GameState): boolean {
+  const pm = s.pendingMove;
+  if (pm == null || pm.sent || s.phase !== "playing" || !s.connected || s.paused) return false;
+  if (pm.held) return false;
+  return pm.busy === 0 || pm.retryOk;
 }
 
 /** The anchor a server body (MATCHED / STATE) gives: running_seat from `at`. */
@@ -237,6 +382,7 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
       const m = (msg as { Matched: { game_id: string; seat_idx: number; opponent: string; start_state: StateBody } }).Matched;
       return {
         ...initialState,
+        ...connScoped(state),
         rated: state.rated, // from our own SEEK; MATCHED does not carry it
         phase: "playing",
         gameId: m.game_id,
@@ -335,19 +481,26 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
       // restores ply). Without this, a reject with no pending move leaves us
       // wedged at a stale ply with no recovery trigger.
       const stale = r.reason === Reason.StalePly;
-      // Revert the optimistic move if one is pending.
-      if (state.pendingMove != null) {
-        return {
-          ...state,
-          position: state.pendingMove.prevPosition,
-          ply: state.pendingMove.prevPly,
-          // Our clock never stopped on the server: restart it from its anchor.
-          clocks: state.pendingMove.prevClocks,
-          clockRun: state.pendingMove.prevClockRun,
-          pendingMove: null,
-          lastReject: r.reason,
-          needsResync: stale ? true : state.needsResync,
-        };
+      const pm = state.pendingMove;
+      // v1.4: SERVER_BUSY means the move was NOT applied (no fresh proof). The
+      // one move in flight goes back to unsent, still shown on the board, and is
+      // released on paused:false or by the retry timer (WEB-F01 section 3.6). A
+      // busy answer with nothing in flight is not for us to act on.
+      if (r.reason === Reason.ServerBusy) {
+        if (pm == null || !pm.sent) return state;
+        // The server answers with the game's current ply: a busy for any other
+        // ply belongs to an earlier move that was already dropped.
+        if (r.ply_expected !== pm.prevPly) return state;
+        return { ...state, pendingMove: { ...pm, sent: false, busy: pm.busy + 1, retryOk: false } };
+      }
+      // A reject cannot be for a move that was never written: leave it held.
+      if (pm != null && !pm.sent) {
+        return { ...state, needsResync: stale ? true : state.needsResync };
+      }
+      // Any other reason for the move in flight discards it and asks for the
+      // STATE, which is the truth (PROTOCOL section 5, v1.4).
+      if (pm != null) {
+        return { ...discardPending(state), lastReject: r.reason, needsResync: true };
       }
       return { ...state, lastReject: r.reason, needsResync: stale ? true : state.needsResync };
     }
@@ -364,6 +517,22 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
       const seatOrNull = (v: number) => (v === NO_SEAT ? null : v);
       const drawBy = seatOrNull(b.pending_draw_by);
       const tbBy = seatOrNull(b.takeback_by);
+      const folded = parseFen(s.state.fen);
+      // An UNSENT pending move survives a STATE only if the game still stands at
+      // the ply and position it was made on; the move goes back on top of the
+      // new position, now released from its hold. Anything else (a move in
+      // flight, a game that moved on) is dropped: the STATE is the truth.
+      const pm = state.pendingMove;
+      let kept: GameState["pendingMove"] = null;
+      let position = folded;
+      if (pm != null && !pm.sent && !ended && b.ply === pm.prevPly && samePosition(folded, pm.prevPosition)) {
+        try {
+          position = applyUci(folded, pm.uci);
+          kept = { ...pm, prevPosition: folded, prevClocks: b.clocks.slice(), prevClockRun: runFromBody(b, at), held: false };
+        } catch {
+          position = folded;
+        }
+      }
       return {
         ...state,
         phase: ended ? "game_over" : "playing",
@@ -379,14 +548,16 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
           state.myLastDrawOfferPly != null && state.myLastDrawOfferPly > b.ply ? null : state.myLastDrawOfferPly,
         // A STATE with a LOWER ply than ours (after a takeback rewind) is valid:
         // the fold below replaces the board, ply and clocks wholesale.
-        position: parseFen(s.state.fen),
+        position,
         // CRITICAL: restore ply — it is exactly what a gap desynchronized. If it
         // stayed stale, the next MOVE would send ply_expected = stale+1 and be
         // rejected StalePly forever. v1.3 STATE carries the server ply directly.
         ply: s.state.ply,
-        clocks: s.state.clocks.slice(),
-        clockRun: ended ? null : runFromBody(b, at),
-        pendingMove: null,
+        // A kept move stops our clock, as localMove does.
+        clocks: kept != null ? displayClocks({ clocks: b.clocks, clockRun: runFromBody(b, at) }, at) : s.state.clocks.slice(),
+        clockRun: ended || kept != null ? null : runFromBody(b, at),
+        pendingMove: kept,
+        awaitingState: false,
         needsResync: false,
         resyncAttempts: 0,
         // A fresh authoritative STATE means the connection is healthy again, so
@@ -436,6 +607,22 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
       };
     }
 
+    case "ServiceStatus": {
+      const m = (msg as { ServiceStatus: { paused: boolean; since_ms: bigint } }).ServiceStatus;
+      if (m.paused === state.paused) return state;
+      const pm = state.pendingMove;
+      // paused:false releases a move left unsent (a busy one waits on nothing else).
+      const next: GameState = {
+        ...state,
+        paused: m.paused,
+        pendingMove: !m.paused && pm != null && !pm.sent ? { ...pm, retryOk: true } : pm,
+        // A move held since before this pause ended has seen no STATE since it
+        // was made: ask for one, or it would stay held for good.
+        needsResync: !m.paused && pm != null && !pm.sent && pm.held ? true : state.needsResync,
+      };
+      return refreeze(next, at);
+    }
+
     case "Pong":
       // Clock-sync pong; no game-state change in this slice (latency display later).
       return state;
@@ -446,6 +633,12 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
       // here we record the code so GameView can render the right message rather
       // than only a generic "disconnected" status.
       const e = (msg as { Error: { code: ErrorCodeValue; msg: string } }).Error;
+      // Any ERROR for the move in flight discards it and asks for the STATE. A
+      // SERVER_BUSY error is about a SEEK or a takeback accept, never the move.
+      if (state.pendingMove?.sent && e.code !== ErrorCode.ServerBusy) {
+        const dropped = { ...discardPending(state), needsResync: true };
+        return e.code === ErrorCode.Internal ? dropped : { ...dropped, error: e.code };
+      }
       // INTERNAL during a game (e.g. "move not confirmed": the server could not
       // tell whether our move was saved) is recoverable: ask for STATE, which
       // says whether the move is in the game, instead of showing an error. The

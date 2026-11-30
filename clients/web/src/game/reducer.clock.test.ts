@@ -113,6 +113,7 @@ describe("ticking clocks (#112)", () => {
   it("a rejected move restarts our clock as if it never stopped", () => {
     let s = matched(0, 1000);
     s = reduce(s, { kind: "localMove", uci: "e2e4", at: 3000 });
+    s = reduce(s, { kind: "moveSent" });
     s = server(s, { MoveRejected: { game_id: GID, ply_expected: 1, reason: Reason.Illegal } }, 3200);
     expect(s.clockRun).toEqual({ seat: 0, since: 1000 });
     expect(displayClocks(s, 5000)).toEqual([296000, 300000]);

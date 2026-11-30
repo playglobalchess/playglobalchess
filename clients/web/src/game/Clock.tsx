@@ -33,17 +33,22 @@ export function ClockBar({
   clocks,
   clockRun,
   mySeat,
+  frozenAt = null,
 }: {
   clocks: number[];
   clockRun: ClockRun | null;
   mySeat: number | null;
+  /** Set while the server is paused or the connection is down: the clocks show
+   * their value at that moment and nothing counts down (WEB-F01 section 3.6). */
+  frozenAt?: number | null;
 }): React.JSX.Element {
-  const now = useNow(clockRun != null);
-  const shown = displayClocks({ clocks, clockRun }, now);
+  const frozen = frozenAt != null;
+  const now = useNow(clockRun != null && !frozen);
+  const shown = displayClocks({ clocks, clockRun, frozenAt }, now);
   return (
     <div aria-label={t("game.clock.aria")} style={{ display: "flex", gap: "1rem" }}>
       {shown.map((ms, seat) => {
-        const running = clockRun?.seat === seat;
+        const running = clockRun?.seat === seat && !frozen;
         const who = seat === mySeat ? t("game.clock.you") : t("game.clock.opponent");
         return (
           <span

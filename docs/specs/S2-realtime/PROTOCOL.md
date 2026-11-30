@@ -6,7 +6,7 @@
 | Owner | S2 Real-time (stream lead — fill in); co-reviewed by S3 Platform + PE Platform-Eng + Architecture group |
 | Status | RATIFIED |
 | Version | 1.4 (wire) |
-| Last updated | 2026-11-30 (§4A v1.4 per ADR-20: the wire tables are folded in with the codec; the §5 rows for SERVER_BUSY and the voided game are in with the server replies; the pause notice is in with the server; the amended MOVE-resend rule follows with the web client, see PROTOCOL-V1.4-OUTAGE.md §8.) |
+| Last updated | 2026-11-30 (§4A v1.4 per ADR-20: the wire tables are folded in with the codec; the §5 rows for SERVER_BUSY and the voided game are in with the server replies; the pause notice and the amended MOVE-resend rule are in; the wire 1.4 contract is folded in completely, see PROTOCOL-V1.4-OUTAGE.md.) |
 | Implements (master IDs) | X-2, X-13, ADR-10, NFR-5, NFR-7, NFR-10; MASTER §VIII (VIII.1–VIII.4), §IX.1 |
 | Depends on | SPEC-S1-ENGINE-CORE (G-A, GREEN) — the server validates intents via the engine |
 | Gates it feeds | **G-D** (API/protocol contract frozen v1). Per owner decision Q-P1=(b), G-D is green only when **this spec AND `PE/API-CONTRACT.md` (REST surface, X-13) are frozen together** — this is the realtime half of the v1 surface, not the whole gate. |
@@ -321,7 +321,7 @@ All enum spaces leave unused codes reserved for v1-additive events/variants (§5
 | **SEEK with no proof** (v1.4) | `ERROR{code=SERVER_BUSY}`, before any pool lookup. |
 | **Pause notice** (v1.4) | While the server has no fresh proof it sends `SERVICE_STATUS{paused: true, since_ms}` to every authenticated connection once. On restoration it sends a `STATE` for each live game to its seats, then `SERVICE_STATUS{paused: false, since_ms: 0}`. A connection that authenticates during a pause gets `paused: true` before its `STATE`. A pause shorter than the server's poll period (500 ms) may go unannounced; the client then sees `SERVER_BUSY` replies and retries (see the client rule once it is folded in). |
 | **Voided game** (v1.4) | After a long service outage the server ends the game: `GAME_END{termination=ABORT_OUTAGE, result_vector=all draws}` to both seats. A `MOVE` or `RESIGN` on a voided game gets that ending. |
-| **Client must not retransmit MOVE** (v1.3) | A client MUST NOT resend a `MOVE` frame it has already sent; a lost ack is recovered with `RESYNC`/`STATE`. |
+| **Client must not retransmit MOVE** (v1.3, amended v1.4) | A client MUST NOT resend a `MOVE` frame it has already written to the socket and got no reply for; a lost ack is recovered with `RESYNC`/`STATE`. **Exemption (v1.4):** a client MAY send a `MOVE` it knows was not applied: one never written to the socket, or one refused with `MOVE_REJECTED{SERVER_BUSY}`. Any other `MOVE_REJECTED` reason and any `ERROR` for the move in flight discards it and sends `RESYNC`. A move whose frame was written and whose connection then dropped is discarded, and the client reads the `STATE` of the reconnect. A duplicate of a move that did land is still re-acked by the duplicate-`MOVE` rule. |
 | **Undecodable server frame at a client** (v1.3) | A client MUST drop and log any server frame it cannot decode (unknown type, wrong direction, malformed) and keep the connection. Only `ERROR{UNSUPPORTED_VERSION}` is fatal. This does not make changes to existing frames safe, so v1.3 server and clients ship together. |
 | **Unknown/zero `game_id`** | `ERROR {code=UNKNOWN_GAME}`. |
 | **Unsupported protocol version** | `ERROR {code=UNSUPPORTED_VERSION}`, socket closed. |
@@ -391,7 +391,7 @@ Owner directive (2026-10-12): **correctness and highest quality over speed.** Th
 | 1.2 | 2026-10-16 | `MOVE_ACCEPTED` gains `uci` and goes to both seats (mutates a frozen frame) | ADR-18; slice `PROTOCOL-V1.2-MOVEACCEPTED-UCI.md`, merged #61 |
 | text | 2026-11-09 | v1.1/v1.2 folded into this document; §4A physical encoding corrected to postcard; stale Q-P2/ADR-14 PROPOSED text removed (#106). No wire change. | none (doc correction) |
 | 1.3 | 2026-11-10 | Takeback accept/decline, draw decline, five new events, §4A.10 status, v1.3 STATE body (mutates `0x81` and `0x84`), duplicate-MOVE rule with recurring plies, two client rules. Wire and tables folded in with the codec (#161); §5 rows with the GS-7 reducer. | ADR-19; slice `PROTOCOL-V1.3-TAKEBACK-DRAW-STATE.md` |
-| 1.4 | 2026-11-30 | `S SERVICE_STATUS 0x8B`, `reason` and `error code` `0x07 SERVER_BUSY`, `termination` `0x0B ABORT_OUTAGE` (additive; `Error`'s serde variant index moves 10 to 11, its wire code does not). Wire and tables folded in with the codec; the §5 rows and the MOVE-resend exemption follow with the server and web changes. | ADR-20; slice `PROTOCOL-V1.4-OUTAGE.md` |
+| 1.4 | 2026-11-30 | `S SERVICE_STATUS 0x8B`, `reason` and `error code` `0x07 SERVER_BUSY`, `termination` `0x0B ABORT_OUTAGE` (additive; `Error`'s serde variant index moves 10 to 11, its wire code does not). Wire and tables folded in with the codec; the §5 rows with the server replies, the pause notice and the web client. | ADR-20; slice `PROTOCOL-V1.4-OUTAGE.md` |
 
 The major `ver` byte stays `0x01` for v1.x. Version numbers here are document versions of the v1 wire.
 

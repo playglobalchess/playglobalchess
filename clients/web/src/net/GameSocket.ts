@@ -257,9 +257,12 @@ export class GameSocket {
     }
   }
 
-  /** Propose a move. ply_expected is the server ply + 1 (the caller supplies it). */
-  move(gameId: string, plyExpected: number, uci: string): void {
-    this.sendMsg({ Move: { game_id: gameId, ply_expected: plyExpected, uci } });
+  /** Propose a move. ply_expected is the server ply + 1 (the caller supplies it).
+   * Returns true only if the frame was written to an open socket. A move that
+   * was not written is known not to have been applied, so the caller may send it
+   * later; one that was written must never be written again (PROTOCOL section 5). */
+  move(gameId: string, plyExpected: number, uci: string): boolean {
+    return this.sendMsg({ Move: { game_id: gameId, ply_expected: plyExpected, uci } });
   }
 
   resign(gameId: string): void {
@@ -301,8 +304,8 @@ export class GameSocket {
   /** Encode a ClientMsg via the shared seam and send it as a binary frame. If
    * the socket is not OPEN yet, queue it for the onopen flush instead of
    * sending (a real WebSocket throws on send() before OPEN). */
-  private sendMsg(msg: ClientMsg): void {
-    if (this.sock == null) return;
+  private sendMsg(msg: ClientMsg): boolean {
+    if (this.sock == null) return false;
     // The socket is sendable only when OUR lifecycle flag says we have a live,
     // not-torn-down socket AND (when the socket exposes it) its readyState is
     // OPEN. Requiring both means a socket we have already seen close — even if a
@@ -318,12 +321,13 @@ export class GameSocket {
       // it: the UI re-drives from the resynced STATE. (The outbox exists for the
       // pre-FIRST-open eager seek/auth, not reconnect replay of game moves.)
       if (isReconnectSafe(msg)) this.outbox.push(msg);
-      return;
+      return false;
     }
     const bytes = encode(msg); // §4A bytes produced in Rust (NFR-5)
     // Send the exact byte view (copy to a fresh ArrayBuffer to avoid shipping a
     // larger backing buffer than the frame).
     this.sock.send(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    return true;
   }
 
   private status(s: ConnStatus): void {

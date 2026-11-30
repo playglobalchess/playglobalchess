@@ -63,7 +63,8 @@ describe("game reducer", () => {
 
   it("MOVE_REJECTED reverts the optimistic move and surfaces the reason", () => {
     const s0 = playingAsWhite();
-    const s1 = reduce(s0, { kind: "localMove", at: 0, uci: "e2e4" });
+    // The hook writes the frame right after the optimistic move: moveSent.
+    const s1 = reduce(reduce(s0, { kind: "localMove", at: 0, uci: "e2e4" }), { kind: "moveSent" });
     const s2 = reduce(s1, {
       kind: "server", at: 0,
       msg: { MoveRejected: { game_id: GID, ply_expected: 0, reason: 2 } }, // StalePly
@@ -241,14 +242,17 @@ describe("game reducer", () => {
     expect(s.lastReject).toBe(Reason.StalePly);
   });
 
-  it("S2: a non-stale reject (Illegal) does NOT raise needsResync", () => {
+  it("S2: a non-stale reject (Illegal) of the move in flight discards it and asks for the STATE", () => {
     let s = playingAsWhite();
     s = reduce(s, { kind: "localMove", at: 0, uci: "e2e4" });
+    s = reduce(s, { kind: "moveSent" });
     s = reduce(s, {
       kind: "server", at: 0,
       msg: { MoveRejected: { game_id: GID, ply_expected: 1, reason: Reason.Illegal } },
     });
-    expect(s.needsResync).toBe(false); // illegal is not a desync
+    // PROTOCOL section 5 (v1.4): any reason but SERVER_BUSY discards the move and
+    // sends RESYNC; the STATE that comes back is the truth.
+    expect(s.needsResync).toBe(true);
     expect(s.lastReject).toBe(Reason.Illegal);
     expect(pieceAt(s, "e2")).toBe("P"); // reverted
   });
