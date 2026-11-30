@@ -181,6 +181,28 @@ import cycle. Differences from the sketch above:
   `t2` above any stored gap's end. It guards a stored gap that ends after its
   lease, and its tests plant that state.
 
+**As built (build step 1b).** The `service` package (`service/node.go`,
+`service/merge.go`). Differences from the text below:
+- `Node.Start` retries `TryStart` every P; `Step` is one synchronous renewal
+  attempt, so at most one is in flight. The clock, the store, the live-games
+  check and the host-clock check are injected.
+- A first start (no lease, no gaps, `live_games` empty) seeds the lease and
+  claims it with **no gap**, and its renewals before `Ready` carry no start gap
+  either: there is nothing to credit and nothing to adopt.
+- A start whose own earlier claim committed (a lost reply and a failed
+  read-back) finds that claim in the store and **adopts it**; it never claims
+  over itself. The monotonic baseline of that attempt is gone, so the node takes
+  both clocks as having advanced together since, and the next gap is real.
+- `Snapshot.Gaps` is the credit set (merged, sorted), and the snapshot also
+  carries `EnabledAtMs`. `LongRealStartMs` is computed from the abort set.
+- `Paused()` closes once when the proof is first seen to be gone, at the next
+  `Step`. `Restored()` closes after the new snapshot is published, when the node
+  becomes `Ready`, when the proof returns after a pause, or when a real gap
+  longer than T is recorded.
+- Not built in this step: the seeding **command** (only the store call
+  `SeedLease` and `SetLeaseEnabled` exist), the host-clock probe
+  (`adjtimex`), and the wiring into `cmd` and the transport.
+
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =
 1.5 s**. Let `lastAck` be the stamp of the last renewal known to have
