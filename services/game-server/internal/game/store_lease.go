@@ -46,7 +46,7 @@ func (m *MemStore) ReadGaps(ctx context.Context, cluster string) ([]Gap, error) 
 	defer m.mu.Unlock()
 	l := m.leaseLocked(cluster)
 	if l == nil {
-		return nil, nil
+		return []Gap{}, nil // like DynamoDB: empty and non-nil
 	}
 	out := make([]Gap, 0, len(l.gaps))
 	for _, g := range l.gaps {

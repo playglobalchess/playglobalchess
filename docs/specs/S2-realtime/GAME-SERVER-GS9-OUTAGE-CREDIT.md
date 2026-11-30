@@ -159,7 +159,11 @@ import cycle. Differences from the sketch above:
 - It adds `SeedLease` (the first-deploy seeding command's store call: a `Put`
   with `attribute_not_exists(seq)`, incarnation 0, nonce `seed`) and
   `SetLeaseEnabled` (the switch: an `Update` with `attribute_exists(seq)`, sent as a
-  one-item transaction because `DynamoAPI` has no `UpdateItem`).
+  one-item transaction because `DynamoAPI` has no `UpdateItem`). The seed nonce is
+  the same for every node, so `Renew` refuses to renew it: the first writer must
+  claim (Start step 5). A `Renew` retry that already committed returns
+  `ErrLeaseCondition`; the caller's read-back (own nonce, `renewed_ms >= t2`)
+  tells it apart from being superseded.
 - `Renew` takes the expected incarnation and nonce and the ones to write, so one
   call serves a renewal and a claim. Its condition is `incarnation = :pi AND
   nonce = :pn AND renewed_ms < :t2`. The gap's end must equal the lease's new

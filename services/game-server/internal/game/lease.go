@@ -89,6 +89,12 @@ func (r Renewal) Validate() error {
 		return fmt.Errorf("lease: negative expected incarnation %d", r.ExpectIncarnation)
 	}
 	renewal := r.Incarnation == r.ExpectIncarnation && r.Nonce == r.ExpectNonce
+	if renewal && r.Nonce == SeedNonce {
+		// The seed nonce is the same constant for every node, so renewing it
+		// fences nobody: two nodes could renew alternately for ever. The first
+		// writer must claim (incarnation + 1, own random nonce).
+		return errors.New("lease: the seed lease must be claimed before it is renewed")
+	}
 	claim := r.Incarnation == r.ExpectIncarnation+1 && r.Nonce != r.ExpectNonce
 	if !renewal && !claim {
 		return fmt.Errorf("lease: incarnation %d nonce %q is neither a renewal nor a claim of %d %q",
@@ -133,8 +139,12 @@ type LeaseStore interface {
 	// read is strongly consistent and follows every page.
 	ReadGaps(ctx context.Context, cluster string) ([]Gap, error)
 	// Renew applies one Renewal atomically (see Renewal). The error is
-	// ErrLeaseCondition when the condition did not hold. Any other error may
-	// have committed: the caller reads the lease back.
+	// ErrLeaseCondition when the condition did not hold. ErrLeaseCondition does
+	// not by itself mean "superseded": a retry of a Renewal that already
+	// committed also returns it (the stored renewed_ms is no longer below the
+	// retry's). The caller reads the lease back: its own nonce with
+	// renewed_ms >= its own RenewedMs means its earlier attempt landed. Any other
+	// error may have committed: the caller reads the lease back too.
 	Renew(ctx context.Context, r Renewal) error
 	// SeedLease stores the first lease (incarnation 0, nonce SeedNonce,
 	// RenewedMs = nowMs, credit off). ErrLeaseExists if one is stored.

@@ -30,6 +30,25 @@ func renewal(inc int64, nonce string, t2 int64) game.Renewal {
 		Incarnation: inc, Nonce: nonce, RenewedMs: t2, NodeID: "n1"}
 }
 
+// hNonce is the nonce of the lease after seedClaimed.
+const hNonce = "h1"
+
+// seedClaimed seeds the lease at 500 and claims it at 1000 (incarnation 1,
+// nonce hNonce, node n1, no gap): the state a started node holds. The seed
+// nonce itself can never be renewed (Renewal.Validate).
+func seedClaimed(t *testing.T, s game.LeaseStore) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.SeedLease(ctx, cl, "n0", 500); err != nil {
+		t.Fatal(err)
+	}
+	claim := game.Renewal{Cluster: cl, ExpectIncarnation: 0, ExpectNonce: game.SeedNonce,
+		Incarnation: 1, Nonce: hNonce, RenewedMs: 1000, NodeID: "n1"}
+	if err := s.Renew(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func withGap(r game.Renewal, start int64, suspect bool) game.Renewal {
 	r.Gap = &game.Gap{StartMs: start, EndMs: r.RenewedMs, Suspect: suspect}
 	return r
@@ -64,7 +83,7 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 		if g := mustGaps(t, s); len(g) != 0 {
 			t.Fatalf("gaps on empty = %v", g)
 		}
-		if err := s.Renew(ctx, renewal(0, game.SeedNonce, 1000)); !errors.Is(err, game.ErrLeaseCondition) {
+		if err := s.Renew(ctx, renewal(1, hNonce, 1000)); !errors.Is(err, game.ErrLeaseCondition) {
 			t.Fatalf("Renew with no lease = %v, want ErrLeaseCondition", err)
 		}
 		if err := s.SetLeaseEnabled(ctx, cl, 5); !errors.Is(err, game.ErrNoLease) {
@@ -94,11 +113,11 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 
 	t.Run("a renewal advances renewed_ms and keeps enabled_at_ms", func(t *testing.T) {
 		s := mk(t)
-		s.SeedLease(ctx, cl, "n0", 1000)
+		seedClaimed(t, s)
 		if err := s.SetLeaseEnabled(ctx, cl, 555); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Renew(ctx, renewal(0, game.SeedNonce, 1500)); err != nil {
+		if err := s.Renew(ctx, renewal(1, hNonce, 1500)); err != nil {
 			t.Fatal(err)
 		}
 		got := mustLease(t, s)
@@ -115,13 +134,13 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 
 	t.Run("a condition that fails writes nothing, gap included", func(t *testing.T) {
 		s := mk(t)
-		s.SeedLease(ctx, cl, "n0", 1000)
+		seedClaimed(t, s)
 		before := mustLease(t, s)
 		bad := map[string]game.Renewal{
 			"wrong nonce":       withGap(renewal(0, "other", 2000), 1200, false),
-			"wrong incarnation": withGap(renewal(3, game.SeedNonce, 2000), 1200, false),
-			"not newer":         withGap(renewal(0, game.SeedNonce, 1000), 900, false),
-			"older":             withGap(renewal(0, game.SeedNonce, 800), 700, false),
+			"wrong incarnation": withGap(renewal(3, hNonce, 2000), 1200, false),
+			"not newer":         withGap(renewal(1, hNonce, 1000), 900, false),
+			"older":             withGap(renewal(1, hNonce, 800), 700, false),
 		}
 		for name, r := range bad {
 			if name == "not newer" || name == "older" {
@@ -141,12 +160,12 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 
 	t.Run("a gap commits with its lease and keeps its flags", func(t *testing.T) {
 		s := mk(t)
-		s.SeedLease(ctx, cl, "n0", 1000)
-		if err := s.Renew(ctx, withGap(renewal(0, game.SeedNonce, 3000), 1500, true)); err != nil {
+		seedClaimed(t, s)
+		if err := s.Renew(ctx, withGap(renewal(1, hNonce, 3000), 1500, true)); err != nil {
 			t.Fatal(err)
 		}
 		g := mustGaps(t, s)
-		want := game.Gap{StartMs: 1500, EndMs: 3000, Suspect: true, Incarnation: 0, NodeID: "n1"}
+		want := game.Gap{StartMs: 1500, EndMs: 3000, Suspect: true, Incarnation: 1, NodeID: "n1"}
 		if len(g) != 1 || g[0] != want {
 			t.Fatalf("gaps = %+v, want [%+v]", g, want)
 		}
@@ -157,11 +176,11 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 
 	t.Run("a retry with the same start extends one gap", func(t *testing.T) {
 		s := mk(t)
-		s.SeedLease(ctx, cl, "n0", 1000)
-		if err := s.Renew(ctx, withGap(renewal(0, game.SeedNonce, 2000), 1500, false)); err != nil {
+		seedClaimed(t, s)
+		if err := s.Renew(ctx, withGap(renewal(1, hNonce, 2000), 1500, false)); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Renew(ctx, withGap(renewal(0, game.SeedNonce, 2600), 1500, false)); err != nil {
+		if err := s.Renew(ctx, withGap(renewal(1, hNonce, 2600), 1500, false)); err != nil {
 			t.Fatal(err)
 		}
 		g := mustGaps(t, s)
@@ -186,7 +205,7 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 		if g := mustGaps(t, s); len(g) != 1 || g[0].Incarnation != 1 || g[0].NodeID != "n2" {
 			t.Fatalf("claim gap = %+v", g)
 		}
-		if err := s.Renew(ctx, renewal(0, game.SeedNonce, 4500)); !errors.Is(err, game.ErrLeaseCondition) {
+		if err := s.Renew(ctx, renewal(0, "old", 4500)); !errors.Is(err, game.ErrLeaseCondition) {
 			t.Fatalf("the superseded holder's renewal = %v, want ErrLeaseCondition", err)
 		}
 		if err := s.Renew(ctx, claim); !errors.Is(err, game.ErrLeaseCondition) {
@@ -197,13 +216,47 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 		}
 	})
 
-	t.Run("gaps come back ordered across pages", func(t *testing.T) {
+	t.Run("the seed lease cannot be renewed, only claimed", func(t *testing.T) {
 		s := mk(t)
 		s.SeedLease(ctx, cl, "n0", 1000)
+		if err := s.Renew(ctx, game.Renewal{Cluster: cl, ExpectNonce: game.SeedNonce, Nonce: game.SeedNonce,
+			RenewedMs: 2000, NodeID: "n1"}); err == nil || errors.Is(err, game.ErrLeaseCondition) {
+			t.Fatalf("renewing the seed nonce = %v, want a validation error", err)
+		}
+		if got := mustLease(t, s); got.RenewedMs != 1000 {
+			t.Fatalf("a refused renewal moved the lease: %+v", got)
+		}
+	})
+
+	t.Run("a retry of a renewal that already committed is a condition failure the caller reads back", func(t *testing.T) {
+		s := mk(t)
+		seedClaimed(t, s)
+		r := renewal(1, hNonce, 2000)
+		if err := s.Renew(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Renew(ctx, r); !errors.Is(err, game.ErrLeaseCondition) {
+			t.Fatalf("replayed renewal = %v, want ErrLeaseCondition", err)
+		}
+		if got := mustLease(t, s); got.Nonce != hNonce || got.RenewedMs != 2000 {
+			t.Fatalf("read-back = %+v: own nonce at own time is how the caller sees its attempt landed", got)
+		}
+	})
+
+	t.Run("gaps with no lease read as empty and non-nil", func(t *testing.T) {
+		s := mk(t)
+		if g, err := s.ReadGaps(ctx, cl); err != nil || g == nil || len(g) != 0 {
+			t.Fatalf("ReadGaps = %#v, %v; want empty non-nil", g, err)
+		}
+	})
+
+	t.Run("gaps come back ordered across pages", func(t *testing.T) {
+		s := mk(t)
+		seedClaimed(t, s)
 		last := int64(1000)
 		for i := 0; i < 25; i++ {
 			end := last + 100 + int64(i)
-			if err := s.Renew(ctx, withGap(renewal(0, game.SeedNonce, end), last, i%7 == 0)); err != nil {
+			if err := s.Renew(ctx, withGap(renewal(1, hNonce, end), last, i%7 == 0)); err != nil {
 				t.Fatal(err)
 			}
 			last = end
@@ -224,11 +277,11 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 
 	t.Run("clusters are separate", func(t *testing.T) {
 		s := mk(t)
-		s.SeedLease(ctx, cl, "n0", 1000)
+		seedClaimed(t, s)
 		if err := s.SeedLease(ctx, "c2", "n0", 2000); err != nil {
 			t.Fatalf("seeding a second cluster: %v", err)
 		}
-		if err := s.Renew(ctx, withGap(renewal(0, game.SeedNonce, 3000), 1500, false)); err != nil {
+		if err := s.Renew(ctx, withGap(renewal(1, hNonce, 3000), 1500, false)); err != nil {
 			t.Fatal(err)
 		}
 		other, _, _ := s.ReadLease(ctx, "c2")
@@ -240,11 +293,11 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 
 	t.Run("a renewal no correct caller sends is refused before any write", func(t *testing.T) {
 		s := mk(t)
-		s.SeedLease(ctx, cl, "n0", 1000)
+		seedClaimed(t, s)
 		before := mustLease(t, s)
 		bad := map[string]game.Renewal{
 			"gap ends before the lease": {Cluster: cl, ExpectNonce: game.SeedNonce, Nonce: game.SeedNonce, RenewedMs: 3000, NodeID: "n", Gap: &game.Gap{StartMs: 1500, EndMs: 2999}},
-			"empty gap":                 withGap(renewal(0, game.SeedNonce, 3000), 3000, false),
+			"empty gap":                 withGap(renewal(1, hNonce, 3000), 3000, false),
 			"incarnation jumps by two":  {Cluster: cl, ExpectNonce: game.SeedNonce, Incarnation: 2, Nonce: "x", RenewedMs: 3000, NodeID: "n"},
 			"claim keeps the nonce":     {Cluster: cl, ExpectNonce: game.SeedNonce, Incarnation: 1, Nonce: game.SeedNonce, RenewedMs: 3000, NodeID: "n"},
 			"no node":                   {Cluster: cl, ExpectNonce: game.SeedNonce, Nonce: game.SeedNonce, RenewedMs: 3000},
@@ -262,8 +315,36 @@ func runLeaseContract(t *testing.T, mk leaseMaker) {
 	})
 }
 
-func TestLeaseContractMemStore(t *testing.T)    { runLeaseContract(t, memLease) }
-func TestLeaseContractDynamoStore(t *testing.T) { runLeaseContract(t, dynLease) }
+func TestLeaseContractMemStore(t *testing.T) { runLeaseContract(t, memLease) }
+func TestLeaseContractDynamoStore(t *testing.T) {
+	var fakes []*fakeDynamo
+	runLeaseContract(t, func(t *testing.T) game.LeaseStore {
+		s, f := newTestStore(t)
+		fakes = append(fakes, f)
+		return s
+	})
+	for _, f := range fakes {
+		if f.inconsistentQueries != 0 {
+			t.Fatalf("%d lease or gap queries were not strongly consistent", f.inconsistentQueries)
+		}
+	}
+}
+
+// Lease and gap items live in the event table but are not game streams. A
+// reader of events must never take them for one (GS-9 section 4, Items).
+func TestLeaseItemsAreNotGameStreams(t *testing.T) {
+	ctx := context.Background()
+	s, _ := newTestStore(t)
+	seedClaimed(t, s)
+	if err := s.Renew(ctx, withGap(renewal(1, hNonce, 3000), 1500, false)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{game.LeaseStreamID(cl), game.GapStreamID(cl)} {
+		if evs, err := s.Load(ctx, id); err == nil && len(evs) > 0 {
+			t.Fatalf("Load(%q) returned %d events from a non-game stream", id, len(evs))
+		}
+	}
+}
 
 // A DynamoDB error that is not a failed condition is not ErrLeaseCondition: the
 // caller must read the lease back, because the write may have committed.
@@ -271,7 +352,7 @@ func TestRenewOtherErrorIsNotACondition(t *testing.T) {
 	s, f := newTestStore(t)
 	s.SeedLease(context.Background(), cl, "n0", 1000)
 	s.db = failTx{DynamoAPI: f}
-	err := s.Renew(context.Background(), renewal(0, game.SeedNonce, 2000))
+	err := s.Renew(context.Background(), renewal(1, hNonce, 2000))
 	if err == nil || errors.Is(err, game.ErrLeaseCondition) {
 		t.Fatalf("Renew on a transport error = %v", err)
 	}
@@ -288,16 +369,14 @@ func (failTx) TransactWriteItems(context.Context, *dynamodb.TransactWriteItemsIn
 // state on its own, so the test plants the gap with a raw PutItem.
 func runGapGuard(t *testing.T, db DynamoAPI, s *Store) {
 	ctx := context.Background()
-	if err := s.SeedLease(ctx, cl, "n0", 1000); err != nil {
-		t.Fatal(err)
-	}
+	seedClaimed(t, s)
 	if _, err := db.PutItem(ctx, &dynamodb.PutItemInput{TableName: aws.String(tableName), Item: map[string]ddbtypes.AttributeValue{
 		"stream_id": str(game.GapStreamID(cl)), "seq": num(1500), "end_ms": num(9000),
-		"suspect": &ddbtypes.AttributeValueMemberBOOL{Value: false}, "incarnation": num(0), "node_id": str("n0"),
+		"suspect": &ddbtypes.AttributeValueMemberBOOL{Value: false}, "incarnation": num(1), "node_id": str("n1"),
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	err := s.Renew(ctx, withGap(renewal(0, game.SeedNonce, 2000), 1500, false))
+	err := s.Renew(ctx, withGap(renewal(1, hNonce, 2000), 1500, false))
 	if !errors.Is(err, game.ErrLeaseCondition) {
 		t.Fatalf("Renew = %v, want ErrLeaseCondition", err)
 	}
