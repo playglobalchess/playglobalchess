@@ -296,8 +296,8 @@ It is written here so stage 1 does not close any door.
   taker folded. If another claim landed first, the append conflicts and the
   taker defers.
 - **Rollout.** The claim is safety-relevant, so a node must never skip it as an
-  unknown event. #187 lands first with a fail-closed rule for safety-relevant
-  types, no node writes a claim until every node reads it, and rollback below
+  unknown event. A fail-closed rule for safety-relevant types lands first (#187 shipped
+  only the typed error; the rest is unbuilt), no node writes a claim until every node reads it, and rollback below
   that point is a one-way door. It needs a new event code, a PROTOCOL §4A row
   under ADR-19, golden vectors and the TS, Swift and Kotlin decoders. Other
   stream readers (rating, archive, replay) get the same tolerance.
@@ -334,7 +334,7 @@ one hot item. The claim gives the same fence through the seq condition for free.
   conflict showing a newer claim, or loss of the store.
 - **No claim storms.** An observer may take a game only if its own refreshes
   succeeded for at least one TTL and the owner has been absent for at least one
-  TTL. A game has a minimum dwell between claims (from the claim's `server_ts`).
+  TTL (defined in §6.4, "Absence"). A game has a minimum dwell between claims (from the claim's `server_ts`).
   When Redis is wiped, every node sees only itself, so the observer rule holds
   takeover until heartbeats converge.
 - **Peers-only partition.** The owner is alive but unreachable from an edge.
@@ -359,24 +359,28 @@ one hot item. The claim gives the same fence through the seq condition for free.
   names a live node that failed to start the game (or a lost hint update) does
   not strand it.
 - **Clocks.** Failover time is not silently charged to the player on move: the
-  claim carries `gap_ms`, designed together with #207's credit event, so the
-  rule is one rule. Elapsed time uses each node's wall clock, so GS-7 §3.5's
+  credit comes from GS-9's service-record gaps (GS-9 §4), which supersede
+  `OwnerClaimed.gap_ms`, so there is one rule. Those gaps are per cluster today;
+  stage 2 must scope them by owner before a single-node death is credited
+  (GS-9 §12). Elapsed time uses each node's wall clock, so GS-7 §3.5's
   100 ms node-skew bound applies and is tested.
-- **Failover target (set by the owner, 2026-12-01).** MASTER-PLAN IX.1 had no
+- **Failover target.** The 20 s p99 figure was set by the owner on 2026-12-01.
+  Everything below it in this bullet is author-proposed, not an owner decision. MASTER-PLAN IX.1 had no
   failover-time number, and NFR-7's 15 min RTO is for disaster recovery. The
   target is p99 20 s from the owner's death to the successor accepting commands
   for the game: the claim committed and STATE pushed to every seat attached at
   that moment. It is a server-side number. A seat whose edge was the dead node
   (1/N of seats) must also reconnect, and that client time is not in the 20 s.
   - **Absence (§6.3), defined.** "The owner has been absent for at least one
-    TTL" means no `node/{id}` key has been seen since the last refresh the
+    TTL" (author-proposed, not an owner decision) means no `node/{id}` key has been seen since the last refresh the
     observer saw, which is the moment the key expires. It adds no TTL after
     expiry. This is a liveness rule only; safety still comes from the claim's
     seq condition, so a premature takeover costs a retry, not a fork.
   - **Arithmetic, owner dies just after a refresh.** The key expires 4 to 6 s
     after death; the 2 s poll detects it by 8 s; the first sweep runs at
     detection, and a game missed through index lag is found on the next sweep,
-    5 to 10 s later, so by 18 s. Adoption (load, fold, claim, STATE) must then
+    5 to 10 s later, so by 18 s. The sweep interval inside that range is not
+    fixed yet, and it decides whether the target passes. Adoption (load, fold, claim, STATE) must then
     finish within the remaining 2 s at p99, and in under 12 s for a game the
     first sweep finds.
   - **Mass adoption is the risk.** A dead node can hold tens of thousands of
@@ -385,11 +389,12 @@ one hot item. The claim gives the same fence through the seq condition for free.
     stage 2 build parameters, and each is set so the p99 above holds. If G-E
     shows it cannot hold, the sweep interval or the TTL is shortened, or the
     owner revisits the target. None of these is measured.
-  - **First-move timeout.** The shortest is 15 s (`clock/clock.go:149`, games
-    under 30 s estimated), and a 20 s bullet game's limit equals the target. A
-    game with no move yet can therefore reach it during failover. GS-9's
-    service-record gaps, which supersede `OwnerClaimed.gap_ms` (GS-9 §4,
-    "Incarnation"), credit that time; GS-9 also aborts every game in an
+  - **First-move timeout.** The shortest is 15 s (`internal/clock/clock.go:148-153`,
+    games under 30 s estimated, i.e. ultrabullet), and a 20 s bullet game's
+    limit equals the target. A game with no move yet can therefore reach it
+    during failover, and an ultrabullet game can reach it before the target. GS-9's
+    service-record gaps (GS-9 §4, "Incarnation") credit that time once they are
+    scoped by owner, which they are not today; GS-9 also aborts every game in an
     adoption longer than T (2 min). Stage 2 must scope those gaps by owner
     (GS-9 section 12).
 - **Deploy drain (D5).** The owner stops accepting commands (`NOT_OWNER`),
@@ -449,7 +454,7 @@ why this spec uses claims.
 | Store-only or peers-only partition | See §6.3 | partition injection (new harness piece) |
 | Owner dies, nobody connected | The successor adopts, arms the timer, the flag ends the game (finding from #212) | kill a node, let the clock run out, expect GAME_END |
 | Edge dies | The owner treats the seats as disconnected; the client reconnects anywhere | kill an edge |
-| Adoption slower than a first-move timeout | The claim's `gap_ms` credit, per #207's rule | slow adoption test |
+| Adoption slower than a first-move timeout | GS-9's service-record gap credit, once scoped by owner (§6.4) | slow adoption test |
 
 The harness needs fake membership and partition injection first (plan step 3).
 
@@ -494,24 +499,29 @@ The harness needs fake membership and partition injection first (plan step 3).
 **Needed before stage 2 code. DECIDED by the owner on 2026-12-01, all four as recommended.**
 - **D2. DECIDED.** Claim at every adoption, never at the opening. The
   alternative (a claim in every opening batch) makes every game need the claim
-  event on a rollback, a one-way door at launch. The rollout needs #187's
-  fail-closed rule for safety-relevant event types first (§6.1). The part of
-  #187 that adds it is not built and needs its own owner decision.
+  event on a rollback, a one-way door at launch. The rollout needs a fail-closed rule for
+  safety-relevant event types first (§6.1). Issue #187 is closed: only its typed
+  `ErrUnknownEvent` part shipped (#260). The safety-relevant versus skippable
+  split is not built and has no open issue; it needs one, and its own owner
+  decision.
 - **D3. DECIDED.** Redis loss never stops play. The alternative (self-fence
   after a refresh gap) pauses every game on every Redis blip. The cost accepted:
   a node that dies during a Redis outage leaves its games frozen until
-  membership returns. GS-9's credit covers that time only up to T (2 min). A
-  Redis outage longer than T together with a node death voids that node's
-  games (`ABORT_OUTAGE`). This is a double failure, outside NFR-2's
-  single-node-failure guarantee, and it is the accepted cost of D3.
+  membership returns. GS-9 does not define this case. Its gaps are per cluster and
+  record store outages, not a dead owner or a Redis outage, and nothing credits,
+  caps or voids that time today. Stage 2 must define it in GS-9 §12 before
+  build. The expected rule (credit up to T, void beyond) is author-proposed,
+  not decided. A Redis outage together with a node death is a double failure,
+  outside NFR-2's single-node guarantee.
 - **D4. DECIDED.** Direct gRPC streams between nodes, for remote seats only.
   Recorded in MASTER-PLAN ADR-21, which says what it does not decide.
 - **D5. DECIDED.** Deploy as an explicit hand-off (§6.4), not as a node loss.
   The hand-off writes a claim, so it needs every node to read claims first
   (§6.1, D2). The first deploy of the stage 2 binary therefore cannot hand off:
   it ships as a release that reads claims and writes none, deployed as a node
-  loss, and hand-off is turned on only once every node runs it. #187's open
-  fail-closed rule is a prerequisite of D5 as well as D2.
+  loss, and hand-off is turned on only once every node runs it. The unbuilt fail-closed rule (see D2) is a
+  prerequisite of D5 as well as D2. The staged first deploy is author-proposed,
+  not part of your original decision.
   A node loss costs up to the 6 s membership TTL, plus the 2 s poll, plus the
   5 to 10 s sweep of the owner index (§6.4), plus the adoption itself: up to
   about 18 s before adoption starts (§6.4, failover target). At 200k live games every deploy would look like a
@@ -525,7 +535,7 @@ These are the owner's decisions. Review by other streams is not recorded.
 |---|---|
 | B1 I9 false because `exec` retries across the claim | §6.2 guard before every append and reload |
 | B2 Redis loss fences the fleet; claim storms | §6.3 no fencing on Redis loss, hysteresis, dwell, isolated heartbeat |
-| B3 join timer aborts live games; slow adoption exceeds first-move timeout | §4.2 join timer only for `pair`; §6.4 `gap_ms` credit |
+| B3 join timer aborts live games; slow adoption exceeds first-move timeout | §4.2 join timer only for `pair`; §6.4 GS-9 gap credit |
 | B4 index key schema, API and stranding holes | §4.3 separate tables, time-ordered key, one transaction, live only; §6.4 verified hint |
 | B5 failover story contradicts ADR-19 | §4.5, §6.5 no resend, STATE on attach |
 | Rolling deploy and rollback | §6.1 takeover-only claim, fail-closed rule, one-way door |

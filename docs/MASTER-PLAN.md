@@ -980,15 +980,18 @@ client's pending-move behaviour beyond the exemption (GS-9 section 7).
 **Context.** With more than one game-server node, a player's connection (the edge)
 is usually on a different node from the game's owner: with N nodes, (N-1)/N of
 seats are remote. Frames and commands for those seats must cross between nodes.
-ADR-12 names gRPC for the Go-to-Rust engine boundary only. ADR-15 rejects a network
+The plan already says "gRPC internal" (ADR-12 and the services table) but no decision covers game-server to game-server traffic. ADR-15 rejects a network
 hop on the move path for the codec and the engine. This hop is a different one, and
-it needed its own decision.
+it is recorded here so the scope is explicit.
 
 **Decision.** Nodes connect to each other with direct, mutually authenticated (mechanism chosen at build) gRPC
-streams, used only for remote seats: `Attach` and `Detach`, frames pushed from the
-owner to a seat's edge, and the edge's commands forwarded to the owner. Each
+streams, used only for traffic that serves remote seats: `Attach` and `Detach`, frames
+pushed from the owner to a seat's edge, and the edge's commands forwarded to the
+owner. Node-to-node calls that are not about a remote seat (the §6.4 check that
+an owner runs a game, forwarding MATCHED to a pairing node, §6.5) are not
+decided here and need their own record. Each
 stream is keepalive-checked and has a bounded queue, so a slow peer never blocks a
-session actor. The proposed budget is p99 under 5 ms for one traversal of
+session actor. The budget below is a proposal and not decided: p99 under 5 ms for one traversal of
 the link, so a remote move spends up to 10 ms of the 150 ms p99 ack budget
 (a sum of budgets, not a measured p99). G-E
 measures it, same-zone and cross-zone separately.
@@ -1175,7 +1178,7 @@ Concrete numbers so load tests (G-E) and capacity planning have a target. **Thes
 | Matchmaking seek → matched (populated pool) | 2 s | 8 s | 30 s |
 | Page/API read (p99) | — | 200 ms | 500 ms |
 | Clock drift accumulated over a game | — | 50 ms | 100 ms |
-| Node-loss failover: node death to the game accepting commands again (**set by the owner 2026-12-01; architecture-group ratification not recorded**) | — | 20 s | — |
+| Node-loss failover, server side only: node death to the game accepting commands again, with the claim committed and STATE pushed to the seats attached then; a client reconnect is not counted (**set by the owner 2026-12-01; architecture-group ratification not recorded**) | — | 20 s | — |
 
 ## IX.2 Capacity budget (NFR-3) — launch target
 | Dimension | Launch target | Design headroom |
