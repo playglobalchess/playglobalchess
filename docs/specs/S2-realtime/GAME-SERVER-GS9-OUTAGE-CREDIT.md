@@ -6,15 +6,23 @@
 | Owner | S2 Real-time |
 | Status | DRAFT (owner approved v0.8 on 2026-11-27, see Owner decisions; v0.8 has had no independent review, and the v0.7 review found 0 blockers; not RATIFIED because no other stream has signed) |
 | Version | 0.8 (v0.7 plus the v0.7 review: the ticker's no-proof wait, the client release rule, the proof gate after the clock-free rows, merged gaps, bounded abort writes) |
-| Last updated | 2026-11-27 |
+| Last updated | 2026-11-30 |
 | Fixes (issues) | #207; also supplies the restart-downtime rule GS-8 stage 1 needs (GS-8 Q1) |
-| Depends on | GS-8 stage 1 step 2 (`startGame`, adoption, UUIDv7 game ids); GS-4; GS-6 (ticker, #97, #182); GS-7 (fold, `LastChangeTS`, #124, #183) |
+| Depends on | GS-8 stage 1 step 2 (`startGame`, adoption, UUIDv7 game ids), met: #230, #233, #234 merged; GS-4; GS-6 (ticker, #97, #182); GS-7 (fold, `LastChangeTS`, #124, #183) |
 | Owner decisions | 2026-11-27: exact credit, T = 2 min, no bonus time. 2026-11-27: the client, not the server, holds a move made during a pause. 2026-11-27: Ashikuma approved v0.8 and every item the owner signs in section 12. This records his attestation; no other stream has signed |
 
 Paths in this spec are relative to `services/game-server/internal/` and were
 read at commit 248b9ab (the code is identical at 9f0e8e9, and v0.7 re-read the
-ticker, `handleMove`, `handleEnding`, `NewSession` and `NextTickMs`). A claim about existing code cites its line. Anything
+ticker, `handleMove`, `handleEnding`, `NewSession` and `NextTickMs`). That code
+is main at 104255c (#226). A claim about existing code cites its line. Anything
 without a citation is new work.
+
+**Citations are pinned to 104255c.** GS-8 stage 1 (#230 to #237) has since
+changed several cited files (`transport/handlers.go`, `transport/dispatch.go`,
+`session/session.go`, `matchmaking/create.go`, `game/statemachine.go`), so
+their line numbers no longer match main. Section 13 step 1 therefore starts by
+re-reading every citation in this spec against the code it builds on and
+correcting the line or the claim before any code is written.
 
 ## 0. What the code already decides
 
@@ -33,7 +41,7 @@ every citation. v0.7 adds the rows marked new.
 | The first-move timeout already aborts as `SystemActor`; the join timer calls `sess.Abort(ctx, 0)`, a plain `CmdAbort{By: 0}` | `game/pipeline.go:330-332,387`; `transport/handlers.go:475` | `SystemActor` alone cannot mark an outage abort. It gets its own termination and fold check (section 8). |
 | The event table has fixed keys `stream_id` (S) and `seq` (N). `DynamoAPI` has `Query` and `TransactWriteItems`, no `GetItem`; reads are consistent | `store/store.go:8-15,50-53,152-168` | The lease and gaps reuse these keys, and every read is a consistent `Query` (section 4). |
 | `appendTx` maps condition failures by scanning `CancellationReasons`, without `ReturnValuesOnConditionCheckFailure` | `store/index.go:101-160` | An ambiguous renewal is resolved by reading the lease back, not from cancellation reasons. |
-| Game ids are UUIDv4 today | `matchmaking/create.go:163` | Creation time comes from the UUIDv7 id GS-8 step 2 introduces. No store change. |
+| Game ids were UUIDv4 at 104255c | `matchmaking/create.go:163` | Creation time comes from the UUIDv7 id. Since #230, `game.NewGameID` mints UUIDv7 and `game.GameCreatedMs` reads the time (0 for a v4 id). No store change. |
 | A termination the fold does not know is rejected | `game/statemachine.go:652-665,715` | An old node fails closed on `ABORT_OUTAGE` with no new event type, so #187 is not a prerequisite. |
 | Error codes `0x01`-`0x06` and server message codes up to `0x8A` and `0x8F` are used | `codec/message_seam.go:127-132`; PROTOCOL §4A table | `0x07` is free for `SERVER_BUSY`, and `0x8B` is free for `SERVICE_STATUS`. |
 | New in v0.7. Server messages are encoded by serde variant index, in declaration order, and `SMError` is last (index 10) | `codec/message_seam.go:135-148` | `SERVICE_STATUS` is declared **before** `Error`, as ADR-17 and ADR-19 did, and `Error`'s index moves from 10 to 11 in Go and Rust together. The golden corpus and the seam test guard it. |
@@ -830,7 +838,7 @@ exemption; a suspect gap credits and never aborts.
 
 ## 13. Build order
 
-Each step is one PR with its tests. Step 1 needs GS-8 stage 1 step 2 merged.
+Each step is one PR with its tests. Step 1 needed GS-8 stage 1 step 2 merged (done: #230, #232, #233, #234), and it begins by re-checking every citation in this spec against main.
 1. **Store and service record.** `ReadLease`, `ReadGaps`, `Renew` on
    `store.Store`, `MemStore` and the fake; the `service` package's renewal
    loop, read-back, suspect classification, start rules and seeding command;
