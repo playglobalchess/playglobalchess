@@ -445,6 +445,15 @@ func (s *Server) armFlagTicker(gameID string) {
 				// taken BEFORE the check (a restoration since then has closed it and
 				// wakes us at once), with one interval as the fallback, so a due,
 				// past deadline never spins into a hot loop for the whole pause.
+				//
+				// TickChanged is deliberately not a case here. While the proof is
+				// lapsed only resign and the draw commands can change the game; a
+				// resign that ends it is broadcast by its own handler, and the
+				// loop top gives an ended game one interval before its first
+				// check anyway, so waking early gains nothing. It would also
+				// risk a spin: a stale session republishes a new deadline on
+				// every check (publishTick sets at = now + staleRecheck), so
+				// every ErrNoProof would signal TickChanged again.
 				pt := time.NewTimer(iv)
 				select {
 				case <-s.reg.rootCtx.Done():

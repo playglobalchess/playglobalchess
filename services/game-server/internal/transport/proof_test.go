@@ -283,18 +283,27 @@ func TestATypedNilServiceIsTheSwitchOff(t *testing.T) {
 	}
 }
 
-// failAppendStore refuses every append and counts the attempts.
+// failAppendStore refuses every append and counts the attempts, until heal.
 type failAppendStore struct {
 	game.EventStore
-	n atomic.Int64
+	n      atomic.Int64
+	healed atomic.Bool
 }
 
-func (f *failAppendStore) Append(context.Context, string, uint32, game.Event) error {
+func (f *failAppendStore) heal() { f.healed.Store(true) }
+
+func (f *failAppendStore) Append(ctx context.Context, sid string, seq uint32, ev game.Event) error {
+	if f.healed.Load() {
+		return f.EventStore.Append(ctx, sid, seq, ev)
+	}
 	f.n.Add(1)
 	return errors.New("store: unavailable")
 }
 
-func (f *failAppendStore) AppendBatch(context.Context, string, uint32, []game.Event) error {
+func (f *failAppendStore) AppendBatch(ctx context.Context, sid string, seq uint32, evs []game.Event) error {
+	if f.healed.Load() {
+		return f.EventStore.AppendBatch(ctx, sid, seq, evs)
+	}
 	f.n.Add(1)
 	return errors.New("store: unavailable")
 }
