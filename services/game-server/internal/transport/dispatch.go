@@ -141,7 +141,7 @@ func (s *Server) SetIndex(cfg game.IndexConfig) error {
 // the switch is off and nothing changes. A typed nil pointer is treated as nil.
 // Call before serving.
 func (s *Server) SetService(src session.ProofSource) {
-	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Ptr && v.IsNil() {
+	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Pointer && v.IsNil() {
 		src = nil
 	}
 	s.reg.service = src

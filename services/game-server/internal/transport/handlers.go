@@ -341,6 +341,7 @@ func (s *Server) armFlagTicker(gameID string) {
 		// clock (a backoff after a failure, or an ended game's repair); a wake
 		// does not move it.
 		var retryAt time.Time
+		startErrs := 0 // consecutive failed clock starts
 		for {
 			// Taken BEFORE the deadline is read and the check runs: a restoration
 			// that lands after this read closes r, so the ticker cannot sleep
@@ -353,7 +354,18 @@ func (s *Server) armFlagTicker(gameID string) {
 				// try to start it on every pass, so a restoration that landed
 				// before r was taken, or a failed start, cannot strand it. The
 				// timer below is the fallback, so this is one try per interval.
-				s.ensureClock(sess, gameID)
+				if err := s.ensureClock(sess, gameID); err != nil {
+					// A failing store: back off like a failed check, never retry
+					// at once (the failed write marks the session stale, which
+					// republishes the tick and wakes this loop).
+					if startErrs == 0 {
+						log.Printf("transport: starting the clock of %s failed, backing off: %v", gameID, err)
+					}
+					startErrs++
+					retryAt = time.Now().Add(time.Duration(retryTicks(iv, backoffMax, startErrs, rand.IntN)+1) * iv)
+				} else {
+					startErrs = 0
+				}
 				tk = sess.NextTick()
 			}
 			switch {
@@ -408,7 +420,7 @@ func (s *Server) armFlagTicker(gameID string) {
 				if !retryAt.IsZero() && time.Now().Before(retryAt) {
 					continue
 				}
-				s.ensureClock(sess, gameID)
+				_ = s.ensureClock(sess, gameID) // a failure is retried by the loop top
 			case <-t.C:
 			}
 			if _, ok := s.reg.Get(gameID); !ok {
@@ -1019,12 +1031,23 @@ func opponentUser(match matchmaking.Match, seat uint8) string {
 	return ""
 }
 
-// ensureClock starts the clock of a game built without proof. ErrNoProof is an
-// outcome and is not logged; any other error is, so a failing store is visible.
-func (s *Server) ensureClock(sess *session.Session, gameID string) {
+// ensureClock starts the clock of a game built without proof. It returns nil
+// for ErrNoProof (an outcome) and for a session or game that is gone; any other
+// error is the caller's to back off on.
+func (s *Server) ensureClock(sess *session.Session, gameID string) error {
 	ctx, cancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
 	defer cancel()
-	if err := sess.EnsureClockStarted(ctx); err != nil && !errors.Is(err, game.ErrNoProof) && s.reg.rootCtx.Err() == nil {
-		log.Printf("transport: starting the clock of %s failed: %v", gameID, err)
+	err := sess.EnsureClockStarted(ctx)
+	if err == nil || errors.Is(err, game.ErrNoProof) || s.reg.rootCtx.Err() != nil {
+		return nil
 	}
+	select {
+	case <-sess.Closed():
+		return nil
+	default:
+	}
+	if _, ok := s.reg.Get(gameID); !ok {
+		return nil
+	}
+	return err
 }

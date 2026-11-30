@@ -2,6 +2,7 @@ package transport
 
 import (
 	"context"
+	"errors"
 	"log"
 	"os"
 	"strings"
@@ -279,5 +280,39 @@ func TestATypedNilServiceIsTheSwitchOff(t *testing.T) {
 	}
 	if h.srv.proofLapsed() || h.srv.restored() != nil {
 		t.Fatal("the switch should be off")
+	}
+}
+
+// failAppendStore refuses every append and counts the attempts.
+type failAppendStore struct {
+	game.EventStore
+	n atomic.Int64
+}
+
+func (f *failAppendStore) Append(context.Context, string, uint32, game.Event) error {
+	f.n.Add(1)
+	return errors.New("store: unavailable")
+}
+
+func (f *failAppendStore) AppendBatch(context.Context, string, uint32, []game.Event) error {
+	f.n.Add(1)
+	return errors.New("store: unavailable")
+}
+
+// A failed clock write marks the session stale and republishes the tick; that
+// wake must not become an immediate retry.
+func TestAFailingStartBacksOffInsteadOfSpinning(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	h.useRealClock()
+	h.srv.flagInterval = 100 * time.Millisecond
+	svc := h.withProof(false)
+	fs := &failAppendStore{EventStore: h.store}
+	h.srv.reg.store = fs // the session captures it at start
+	openClocklessGame(t, h)
+	svc.restoreQuiet()
+	time.Sleep(1500 * time.Millisecond)
+	if n := fs.n.Load(); n == 0 || n > 5 {
+		t.Fatalf("%d start attempts in 1.5 s, want a few", n)
 	}
 }

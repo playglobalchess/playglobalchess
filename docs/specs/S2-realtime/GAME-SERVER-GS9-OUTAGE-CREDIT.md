@@ -243,7 +243,10 @@ restoration cannot strand it. A restoration does not move a scheduled backoff
 or repair. A frozen STATE never moves `server_t` backward and never before the
 last change. Freezing on `!Ready` is the section 5 rule (no proof means frozen
 at the last renewal). An illegal move during a lapse gets BUSY, not a reject,
-until the proof returns.
+until the proof returns. A failed clock start backs off on its own counter. The
+monotonic `server_t` is display only: a frozen STATE may show up to the stale
+bound (S) past the last proof, because an earlier live STATE already showed it,
+and the clamp is per session object, so a rebuilt session starts it again.
 
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =
