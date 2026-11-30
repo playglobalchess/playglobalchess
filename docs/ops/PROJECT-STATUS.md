@@ -4,9 +4,9 @@
 
 | Field | Value |
 |---|---|
-| Last updated | 2026-11-13 (main at PR #199) |
+| Last updated | 2026-11-30 (main at PR #229) |
 | Phase | **P0 foundations, with a first playable game.** G-A (engine) GREEN. The three G-D contract specs are RATIFIED (SPEC-S2-PROTOCOL, SPEC-PE-API-CONTRACT, SPEC-S3-DATA-MODEL). The wire codec is at **v1.3** and runs in Rust, iOS/Android bindings, wasm, Go and the web TS mirror. The game server (X-2) and the first web client (F-01) are merged and play a full game end to end in CI (`web-e2e`). X-3 accounts is specced (RATIFIED) and scaffolded. |
-| Next step | **Fix the existing defects before X-3, in the owner's agreed order.** Step 1 (engine) is done: #119, #120, #121, #148 and this scorecard fix (#193); spec drift #149 is in PR #200. Step 2 is game rules and clocks: #100, #97, #125, #99, #124, #183, #182, #95, #176. Then quick safety fixes (#179, #178, #192), then multi-node (#173 with #98). X-3 accounts follows the agreed list. |
+| Next step | **Fix the existing defects before X-3, in the owner's agreed order.** Steps 1 to 4 are merged: engine (#195-#200, #205, #217), game rules and clocks (#206, #208-#212, #214, #215), quick safety fixes (#216, #218, #219, #222) and the transport sharding (#223; its follow-up guard is #224). Step 5 is under way: **GS-8 stage 1 (restart recovery on one node) is built** (#226, #230, #232-#234, #236, #237). Next is the GS-9 build (clock credit and outage abort, #207; spec merged in #229), then GS-8 stage 2 (#173 with #98, needs owner decisions D2 to D5), then #187 and #175, then the protocol bump list. X-3 accounts follows the agreed list. |
 
 ## What is done
 
@@ -18,7 +18,17 @@
 - A finished game still serves STATE. RESYNC of an ended game the user played returns STATE(ENDED) rebuilt from the stream, and a seat that missed GAME_END is pushed it once on its next login (24 h, 100k cap; #102).
 - A store error after a write is checked by a strongly consistent, retried re-read of the stream (DynamoDB `Load` now sets `ConsistentRead`). A move that did commit is acked normally, so an ambiguous commit no longer strands the opponent (#89).
 - A resent move that ended the game is re-acked with the result, even after the game is dropped (#122). Lookups of games not live here are budgeted at 20 per connection per minute.
-- The GAME_END claim can no longer latch (#88). The broadcast runs on a server context, its result comes from the session snapshot (no store read), and a call that does not broadcast releases the claim. The flag ticker repairs an ending that was not broadcast, and if it cannot, it records both seats as having missed it and drops the game. Session, indices and ticker are reclaimed on every ending. |
+- The GAME_END claim can no longer latch (#88). The broadcast runs on a server context, its result comes from the session snapshot (no store read), and a call that does not broadcast releases the claim. The flag ticker repairs an ending that was not broadcast, and if it cannot, it records both seats as having missed it and drops the game. Session, indices and ticker are reclaimed on every ending.
+
+**Clocks and sessions since #199:** the flag ticker retries through store outages (#206) and sleeps until the deadline instead of polling (#212, #182); session lifecycle gaps are closed (#208, #125); a move is charged to its receipt time (#211, #183); the first-move rule follows Lichess (#210, #124); an ambiguous persist is confirmed through the real store and covered per command (#214, #95; #215, #176); the repetition history includes the start position (#205); transport state is sharded and sessions are built outside the registry lock (#223, #174). Rated SEEK is refused unless rated play is enabled, which it is not by default (#218, #179), and daily pools are gone (#219, #178).
+
+**GS-8 stage 1, restart recovery on one node (built, spec in #225):**
+- Game ids are time-ordered UUIDv7, the state records the user in each seat, and a user cannot be paired with themselves (#230, #227).
+- A live-game index (`user_live_games`, `live_games`, `user_recent_games`) is written in the same DynamoDB transaction as a game's opening and ending (#226, #232).
+- `startGame` is the only way a session is built and always arms the deadline ticker. At start the node adopts every live game in the index, retrying while the store is down (#233).
+- AUTHENTICATE finds the user's games through the index, shows each missed ending once, and repairs stale rows; a lookup or start that may pass refuses the login with a retryable error (#234).
+- Tests: the #203 single-node crash phase kills the session at random writes and checks that nothing acknowledged is lost (#236); a web e2e kills the e2e server mid-game and restarts it on DynamoDB Local, and both players get the game back (#237).
+- Limits: one serving node only (multi-node is GS-8 stage 2, #173). Restart downtime is still charged to the player on move, so stage 1 ships only while rated play is off, until GS-9 (#207). There is no IaC for the DynamoDB tables yet (#228). |
 | Web client (S4, F-01) | First-playable client (#62, #66) plus the GS-7 web reducer: STATE alone resumes a game (seat, ply, status, result, prompts; #101), draw decline, and a takeback button in unrated games (request, opponent accept/decline), modelled on chess.com. A real-server e2e covers a takeback. **Clocks tick** (#168, #112): the side to move counts down from the last server value, your own move stops your clock at once, GAME_END freezes both, and the running clock is marked by ▶ and "running" text. Display only, anchored at frame arrival (the client sends no PING); it keeps ticking while disconnected because the server keeps charging. The dev pool is now `blitz-5+0`. After every reconnect the client RESYNCs the game it was in (a GAME_END lost on a dropped socket, or a game that ended while away; #169). An `ERROR{INTERNAL}` mid-game ("move not confirmed") triggers a RESYNC instead of a banner, retried with backoff (1, 2, 4, 8 s) until STATE arrives, with a refresh hint after 3 tries (#171). |
 | Accounts (X-3) | Spec RATIFIED (#72, #73); contract and data-model amendments applied (#74); pure-Go skeleton scaffolded (#75). Handle syntax is undefined (#134), so handles are not final. Other `services/*` folders exist (rating, anti-cheat, puzzles, content); their state was not re-verified for this update. |
 | Mobile | Codec parity only (Swift and Kotlin host runs in CI; device runs are manual). No client app yet. The `mobile` CI job builds the Android parity Gradle modules and compiles no parity tests or bindings (#133). |
@@ -30,16 +40,18 @@
 - `protocol-parity` (macOS, Swift run + Kotlin compile) is a **hard gate**.
 - **Security gates (#192), run on every change:** `govulncheck` (both Go modules), `npm-audit` (web runtime deps), `cargo-deny` (advisories and sources, every `Cargo.lock`, policy in `deny.toml`) and `secret-scan` (gitleaks over the full history, policy in `.gitleaks.toml`). CodeQL runs in its own workflow (`codeql.yml`) and is not part of `ci-ok`. Dependabot security updates and GitHub secret scanning with push protection are on. Not covered yet: licence checks (no project licence is decided) and dependency-review on PRs.
 - **Required-check design (#117):** one aggregate job, `ci-ok`, needs every other `ci` job and fails on a failure, a cancellation, or a skip its path gate does not justify (`platform/ci/ci_ok.py`). `docs-check` now runs on every PR so `validate-docs` always reports.
+- **DynamoDB Local** backs the store integration tests in `services` and, since #237, the restart e2e in `web-e2e`.
 - **Known CI gaps (open issues):** `engine-cgo` has no gate (#114); toolchains, images and actions are not pinned (#115); nightly failures are silent (#116); branch protection is designed but not yet applied (#117, `docs/ops/BRANCH-PROTECTION.md`); stub jobs pass by finding nothing (#146).
 - **Flaky (closed):** `TestRedis_ConcurrentMutualPairCreatesOneGame`. The 2026-11-10 nightly failed with 2 matches, the #90 race that #165 fixed, and the first nightly after the fix (2026-11-11) was green, so #76 is closed. #76 originally reported 0 matches, which #90 does not obviously explain, so one green night is weak evidence: reopen #76 if a 0-match failure returns.
 
-## Open work (62 open issues on 2026-11-12, after #172)
+## Open work (72 open issues on 2026-11-30)
 
-- **GS-7 cluster: closed** by #163 and the GS-7 web PR (#84, #85, #67, #94, #101, #107, #123, #157, #159), and its follow-ups #102, #89, #122 by #169 and #170. Still open from it: #124 (the clock-start rule itself; the server already starts White's clock at session creation).
-- **Game server:** #90, #91, #93 closed (#165-#167); #88, #89, #102, #122 closed (#169, #170, #172). Still open: #95 (ambiguous persist, non-terminal part), #98 (no rebuild of a live game after restart or failover), #92 (no cross-goroutine frame ordering; GAME_END can overtake MOVE_ACCEPTED), #104 (no rate limit, connection cap, auth timeout or heartbeat). `rated` is still taken from the client until accounts (X-3). Missed-ending records and the reconnect index are node-local until G-E routing.
-- **Protocol:** #131 (`MATCHED.opponent` carries the user id, not the handle), #150 (codec tests miss RESYNC/DRAW_OFFERED; `schema_ver` rule untested).
-- **Web:** #112 closed (#168). Low-time warnings and clock announcements are #142; the WEB-F01 DoD checkbox is #136.
-- Counts by label (after #199, 79 open): game-server 21, protocol 15, web 17, ci 8, engine 1, specs 6, accounts 3, mobile 1. 19 are `spec-first`. The rise since #172 is the 2026-11 audit (#173-#194).
+- **GS-8 and GS-9.** GS-8 (#225) is the spec of record: stage 1 built, stage 2 not approved (decisions D2 to D5). GS-9 (#229, clock credit and outage abort for #207) is the spec of record, owner-approved at v0.8; it is not built, and its code citations are pinned to 104255c and re-checked at build step 1.
+- **Game server:** #98 and #173 stay open until GS-8 stage 2 and its #203 multi-node phase pass. Also open: #207 (outage credit, GS-9), #224 (guard against node-wide scans on hot paths), #235 (bound the AUTHENTICATE index reads, drop poison `live_games` rows at adoption), #92 (no per-connection frame ordering; GAME_END can overtake MOVE_ACCEPTED), #228 (no IaC for the DynamoDB tables).
+- **Protocol:** #105 (one live game per user is not enforced; needs an owner decision), #104 (no rate limit, connection cap, auth timeout or heartbeat), #131 (`MATCHED.opponent` carries the user id, not the handle), #150 (codec test gaps).
+- **Web:** low-time warnings and clock announcements are #142; the WEB-F01 DoD checkbox is #136.
+- **Docs:** this file is #231.
+- Counts by label (72 open): game-server 12, protocol 16, web 17, ci 6, specs 6, accounts 3, mobile 1, accessibility 2; 17 are `spec-first`; by severity 12 high, 34 medium, 14 low.
 
 ## Accounts & infra (external, not in git)
 
@@ -59,7 +71,7 @@ ADR-1 Glicko-2 per pool · ADR-2 anti-cheat in-house · ADR-3 N-seat container �
 ## Outstanding owner/human actions (not buildable by Kiro)
 1. Apply the branch ruleset (`docs/ops/BRANCH-PROTECTION.md`), then turn on CODEOWNERS enforcement once the teams have members (#117).
 2. Finish Zoho DKIM/DMARC and create aliases/groups (`email-domain-setup.md`).
-3. Approve each spec before Kiro implements it (spec-first). GS-7 is approved; the X-3 handle spec (#134) needs a decision before sign-up work.
+3. Approve each spec before Kiro implements it (spec-first). GS-7, GS-8 stage 1 and GS-9 v0.8 are approved. Still open: GS-8 stage 2 decisions D2 to D5 (#173), one live game per user (#105), the IaC tool for the DynamoDB tables (#228), and the X-3 handle spec (#134) before sign-up work.
 4. Legal: confirm per-market compliance specifics before G-F (ADR-6).
 5. Open items OPEN-1/2/3/7/8 (lesson taxonomy, community "others", bot personalities, tools list, shop scope): answer when Kiro reaches those modules.
 
