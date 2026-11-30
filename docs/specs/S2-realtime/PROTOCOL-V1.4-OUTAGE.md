@@ -153,7 +153,8 @@ already carries `TermAbortOutage`), the web TS mirror
 - [x] The real store persists and reloads `GameEnded{ABORT_OUTAGE}` (codec level, `TestTheCodecEncodesAndReloadsAbortOutage`; the DynamoDB Local run is CI).
 - [x] Sections 2 to 4 folded into `PROTOCOL.md` (wire 1.4), docs-check green.
 - [x] Section 5 rows for no-proof MOVE, TAKEBACK_ACCEPT and SEEK, and the voided game, folded into `PROTOCOL.md` with the server replies (step 3a).
-- [ ] Section 5 pause-notice row and the MOVE-resend exemption folded into `PROTOCOL.md`, with the notice (3b) and the web client (step 4).
+- [x] Section 5 pause-notice row folded into `PROTOCOL.md` with the notice (step 3b).
+- [ ] The MOVE-resend exemption folded into `PROTOCOL.md`, with the web client (step 4).
 - [ ] Web client contract tests for the exemption: no resend after a send with no reply; resend after `SERVER_BUSY`; discard and `RESYNC` for any other reply.
 
 ## 10. Open questions

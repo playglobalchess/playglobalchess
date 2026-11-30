@@ -1094,6 +1094,32 @@ precedence (v0.4 S8) and the abort write bound (v0.4 S10) by §6 and §8; the
 - A voided game's ending (`GAME_END{ABORT_OUTAGE, all draws}`) is now sent to both
   seats, whether a MOVE or the restoration ended it. Before the codec could not
   encode it, and the tests only checked the store (step 3a note above).
-- Still to come: the pause notice (`SERVICE_STATUS` fan-out, step 4 PR 3b) and the
-  web client's pending move (PR 4). The switch (step 5) needs all of them and the
+- Still to come: the web client's pending move (PR 4). The switch (step 5) needs all of them and the
   rollout constraints in `PROTOCOL-V1.4-OUTAGE.md` section 8.
+
+**As built (build step 4, PR 3b: the pause notice)** (`transport/notice.go`).
+- A watcher polls every P (500 ms, `Server.noticeEvery`), started by `SetService`
+  when a service is wired. "Paused" is `proofLapsed`: no fresh proof now.
+- Pause: `SERVICE_STATUS{true, RenewedMs}` to every authenticated connection
+  (`userConns`), once per pause. `notice.mu` makes the flag, the frame and the
+  connection list change together, so each connection sees the statuses in the
+  order the flag changed. The fan-out is queue writes (`pump.Write` never blocks),
+  so holding the lock across it is cheap.
+- Restoration: a STATE for every live game (`Registry.liveIDs`, `StateSnapshot`
+  capped at 2 s each, `broadcastState` to both seats), paced by a token bucket at R
+  (the sweep rate), **outside** the lock so a slow session cannot stall logins.
+  Then, under the lock, the proof is checked again: if it lapsed meanwhile the
+  clients stay paused and are not told `paused:false`; otherwise
+  `SERVICE_STATUS{false, 0}` goes to every connection.
+- `authenticate` calls `noticeOnAuth` right after the connection registers and
+  before its STATE push, so a connection that logs in during a pause hears
+  `paused:true` first.
+- **Deviations and limits.** The spec's jitter window is replaced by even pacing
+  (N-1)/R, which spreads the same load without a random draw. The pace is not
+  capped at the 30 s window: 6,000 live games at R = 200 take 30 s, and more take
+  longer, with the clients paused for that long. A game whose STATE read fails or
+  times out is skipped; its client recovers by RESYNC. A pause shorter than P is
+  never announced. A connection registered between the poll and its own
+  `noticeOnAuth` can get `paused:true` twice, which is idempotent for a client that
+  keeps the latest status. The notice is not sent while the switch is off.
+

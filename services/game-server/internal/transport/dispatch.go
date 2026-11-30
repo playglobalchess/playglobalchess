@@ -48,6 +48,14 @@ type Server struct {
 	bucketOnce   sync.Once
 	bucket       *abortBucket
 
+	// notice is the pause notice (notice.go): what the clients were told.
+	// noticeEvery is P, the watcher's poll period (0: default). noticeAfterStates
+	// (tests only) runs after a restoration's STATE pushes, before paused:false.
+	notice            noticeState
+	noticeOnce        sync.Once
+	noticeEvery       time.Duration
+	noticeAfterStates func()
+
 	// tickers holds the games whose flag ticker goroutine is running, so a game
 	// has at most one, and a rebuild after a drop gets one again (GS-8 4.2).
 	tickerMu sync.Mutex
@@ -153,6 +161,9 @@ func (s *Server) SetService(src session.ProofSource) {
 		src = nil
 	}
 	s.reg.service = src
+	if src != nil {
+		s.startNotice()
+	}
 }
 
 // restored returns the service's restoration channel, or a nil channel (which
@@ -294,6 +305,9 @@ func (s *Server) authenticate(ctx context.Context, c Conn, st *connState) bool {
 	if !register() {
 		return false
 	}
+	// During a pause the connection learns it before anything else (GS-9 section
+	// 7): paused:true goes out ahead of its STATE.
+	s.noticeOnAuth(ctx, c)
 	// Reconnection (Option A): §4A has no client resync frame, so on a successful
 	// AUTHENTICATE the server itself restores any live game this user is seated
 	// in — rebind the seat to THIS (new) connection and push STATE folded from the

@@ -24,6 +24,9 @@ type fakeProof struct {
 	ready    bool
 	restored chan struct{}
 	long     int64 // LongRealStartMs reported in the snapshot
+	// lapsedAt is the wall ms the proof was lost; RenewedMs stays there until a
+	// restoration, like a node whose renewals stopped.
+	lapsedAt int64
 }
 
 func newFakeProof(now func() time.Time, ready bool) *fakeProof {
@@ -41,12 +44,17 @@ func (f *fakeProof) Restored() <-chan struct{} {
 func (f *fakeProof) Snapshot() *service.Snapshot {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &service.Snapshot{RenewedMs: f.now().UnixMilli(), Ready: f.ready, EnabledAtMs: 1, Enabled: true, LongRealStartMs: f.long}
+	renewed := f.now().UnixMilli()
+	if !f.ready && f.lapsedAt != 0 {
+		renewed = f.lapsedAt
+	}
+	return &service.Snapshot{RenewedMs: renewed, Ready: f.ready, EnabledAtMs: 1, Enabled: true, LongRealStartMs: f.long}
 }
 
 func (f *fakeProof) lapse() {
 	f.mu.Lock()
 	f.ready = false
+	f.lapsedAt = f.now().UnixMilli()
 	f.mu.Unlock()
 }
 
