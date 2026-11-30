@@ -122,7 +122,7 @@ func competingMove(t *testing.T, store *racingStore, o game.LegalityOracle, now 
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := game.Decide(context.Background(), st, game.CmdMove{Seat: seat, PlyExpected: ply, UCI: uci}, uint64(now().UnixMilli()), conflictOpts, o)
+	d, err := game.Decide(context.Background(), st, game.CmdMove{Seat: seat, PlyExpected: ply, UCI: uci}, uint64(now().UnixMilli()), conflictOpts, o, game.Proof{})
 	if err != nil || len(d.Events) != 1 {
 		t.Fatalf("competing decide: %+v err=%v", d, err)
 	}

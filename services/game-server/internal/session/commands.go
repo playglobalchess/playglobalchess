@@ -35,20 +35,30 @@ type Snapshot struct {
 
 // snapshot reads s.st at the session clock's now. Actor goroutine only.
 func (s *Session) snapshot() Snapshot {
-	return SnapshotOf(s.st, s.now(), s.opts.TimeControl)
+	now := s.now()
+	g := game.Gaps(nil)
+	if snap := s.proofSnapshot(); snap != nil && snap.Enabled {
+		g = s.gapsFor(snap)
+		if !snap.Fresh(now.UnixMilli(), s.svc.StaleMs()) && snap.RenewedMs > 0 && snap.RenewedMs < now.UnixMilli() {
+			// No proof: a STATE sent during an unrecorded gap shows the clock
+			// frozen at the last proof (GS-9 section 5).
+			now = time.UnixMilli(snap.RenewedMs)
+		}
+	}
+	return SnapshotOf(s.st, now, s.opts.TimeControl, g)
 }
 
 // SnapshotOf projects a folded state at `now`. It is the one projection the
 // live session and the transport's ended-game view (#102, which folds the
 // durable stream without standing up a session) both use, so a STATE for an
 // ended game is built exactly like a live one.
-func SnapshotOf(st game.State, now time.Time, tc clock.TimeControl) Snapshot {
+func SnapshotOf(st game.State, now time.Time, tc clock.TimeControl, g game.Gaps) Snapshot {
 	snap := Snapshot{
 		FEN:             st.CurFEN,
 		Ply:             st.Ply,
 		Turn:            st.TurnIdx,
 		Phase:           st.Phase,
-		RemainingMs:     st.ClocksAt(uint64(now.UnixMilli()), tc, nil),
+		RemainingMs:     st.ClocksAt(uint64(now.UnixMilli()), tc, g),
 		Ended:           st.Phase == game.PhaseEnded,
 		Terminal:        st.Termination,
 		LastMoveUCI:     st.LastMoveUCI(),

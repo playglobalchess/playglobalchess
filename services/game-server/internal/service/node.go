@@ -178,6 +178,9 @@ func New(cfg Config) (*Node, error) {
 // Snapshot returns the current immutable snapshot.
 func (n *Node) Snapshot() *Snapshot { return n.snap.Load() }
 
+// StaleMs is S, the proof's age limit, for Snapshot.Fresh.
+func (n *Node) StaleMs() int64 { return n.cfg.StaleMs }
+
 // SetReady records that GS-8 adoption has built every live game. The next
 // committed renewal sets Ready, publishes it, then closes Restored().
 func (n *Node) SetReady() { n.wantReady.Store(true) }

@@ -214,6 +214,28 @@ import cycle. Differences from the sketch above:
   `SeedLease` and `SetLeaseEnabled` exist), the host-clock probe
   (`adjtimex`), and the wiring into `cmd` and the transport.
 
+**As built (build step 2).** 2a (#247) is the pure clock projection. 2b adds the
+proof. With no service wired, or the lease's `enabled_at_ms` at 0, nothing
+changes. Differences from the text below:
+- `Decide` takes a `game.Proof{Required, Fresh, Gaps}` computed by the session,
+  not the service snapshot, so the `game` package does not import `service`. A
+  decision made under a required proof carries `UnderProof`, and `exec` re-checks
+  the proof right before the write.
+- `exec` takes a new snapshot first on every retry. The pre-write re-check, not
+  the per-retry snapshot, is what stops a lapsed proof from writing.
+- The wire has no `SERVER_BUSY` until step 4, so an `ErrNoProof` reply is
+  `ERROR{INTERNAL}` ("server busy: move not applied" for a MOVE, "server busy"
+  for a takeback accept and for a SEEK). A client answers an ERROR with RESYNC.
+  Step 4 swaps in `MOVE_REJECTED{SERVER_BUSY}` and `ERROR{SERVER_BUSY}`.
+- The ticker parks on `ErrNoProof` (no log, no backoff count) on the `Restored()`
+  channel it took before the check, with one interval as the fallback. A wake on
+  `Restored()` runs `EnsureClockStarted` first, in every state.
+- Not in step 2: the outage abort rule and `MoveOutcome.Voided` (step 3), the
+  bounded wake jitter and abort token bucket (step 3), `SERVICE_STATUS` and the
+  client's pending move (step 4), and the wiring of a `service.Node` into `cmd`
+  (switch on, step 5). `CreatedMs` is plumbed into the session and unused until
+  step 3.
+
 **Renewal.** Every **P = 500 ms** at a fixed rate, at most one in flight, with
 a 500 ms timeout. The defaults must keep `S >= 2P + timeout`, with **S =
 1.5 s**. Let `lastAck` be the stamp of the last renewal known to have

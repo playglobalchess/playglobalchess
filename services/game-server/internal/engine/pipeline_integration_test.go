@@ -78,9 +78,9 @@ func apply(t *testing.T, store *game.MemStore, st game.State, cmd game.Command, 
 func decideApply(t *testing.T, store *game.MemStore, st game.State, cmd game.Command, nowMs uint64, opts game.FoldOptions) (game.State, game.Decision) {
 	t.Helper()
 	ctx := context.Background()
-	d, err := game.Decide(ctx, st, cmd, nowMs, opts, newOracle(t))
+	d, err := game.Decide(ctx, st, cmd, nowMs, opts, newOracle(t), game.Proof{})
 	if err != nil {
-		t.Fatalf("Decide(%T): %v", cmd, err)
+		t.Fatalf("Decide(%T, game.Proof{}): %v", cmd, err)
 	}
 	if len(d.Events) > 0 {
 		if err := store.AppendBatch(ctx, streamIDFor(itGameID), st.NextSeq, d.Events); err != nil {

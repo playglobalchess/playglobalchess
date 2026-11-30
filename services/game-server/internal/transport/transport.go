@@ -195,6 +195,10 @@ type Registry struct {
 	// live-game index rows with a game's ending (GS-8 §4.3). Set before serving.
 	index *game.IndexConfig
 
+	// service is the GS-9 service record; nil means the switch is off. Set before
+	// serving.
+	service session.ProofSource
+
 	// mu guards only the maps below. It is never held across a store or engine
 	// call (#174): a build runs outside it, once per game (singleflight).
 	mu       sync.Mutex
@@ -323,11 +327,13 @@ func (r *Registry) buildSession(gameID, timeControlID string) (*session.Session,
 		return nil, nil, fmt.Errorf("%w: %w", errBadTimeControl, err)
 	}
 	cfg := session.Config{
-		GameID: gameID,
-		Store:  r.store,
-		Oracle: r.oracle,
-		Opts:   game.FoldOptions{TimeControl: tc, FirstMoveTimeoutMs: r.firstMoveTimeoutMs},
-		Index:  r.index,
+		GameID:    gameID,
+		Store:     r.store,
+		Oracle:    r.oracle,
+		Opts:      game.FoldOptions{TimeControl: tc, FirstMoveTimeoutMs: r.firstMoveTimeoutMs},
+		Index:     r.index,
+		Service:   r.service,
+		CreatedMs: int64(game.GameCreatedMs(gameID)),
 	}
 	if r.now != nil {
 		cfg.Now = r.now
@@ -448,7 +454,7 @@ func (r *Registry) EndedView(ctx context.Context, gameID, uid string) (snap sess
 	if err != nil || !seated {
 		return session.Snapshot{}, seat, seated, err
 	}
-	return session.SnapshotOf(st, r.clockNow(), opts.TimeControl), seat, true, nil
+	return session.SnapshotOf(st, r.clockNow(), opts.TimeControl, nil), seat, true, nil
 }
 
 // EndedMove applies the duplicate-MOVE rule (PROTOCOL §5, GAME-SERVER §3.6) to
@@ -463,7 +469,7 @@ func (r *Registry) EndedMove(ctx context.Context, gameID, uid string, plyExpecte
 		return game.MoveOutcome{}, st, seated, err
 	}
 	d, err := game.Decide(ctx, st, game.CmdMove{Seat: seat, PlyExpected: plyExpected, UCI: uci},
-		uint64(r.clockNow().UnixMilli()), opts, r.oracle)
+		uint64(r.clockNow().UnixMilli()), opts, r.oracle, game.Proof{})
 	if err != nil {
 		return game.MoveOutcome{}, st, true, err
 	}

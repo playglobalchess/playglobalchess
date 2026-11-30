@@ -173,6 +173,10 @@ type Decision struct {
 	Effect   Effect
 	Move     MoveOutcome // for CmdMove
 	AtPly    uint32      // the pending request's at_ply, for EffectTakebackProposed
+	// UnderProof: the decision writes events and was made under a required
+	// proof. The caller must re-check the proof immediately before the write
+	// (GS-9 section 6) and drop the decision with ErrNoProof if it lapsed.
+	UnderProof bool
 }
 
 func (d *Decision) add(ev Event, v *Verdict) {
@@ -182,15 +186,31 @@ func (d *Decision) add(ev Event, v *Verdict) {
 
 // Decide validates cmd against s at wall time nowMs (epoch ms, read once by
 // the caller and used for every value this command writes, §3.1).
-func Decide(ctx context.Context, s State, cmd Command, nowMs uint64, opts FoldOptions, oracle LegalityOracle) (Decision, error) {
+//
+// p carries the service proof (GS-9 section 6). The zero Proof means the switch
+// is off. A command that needs a proof and has none returns ErrNoProof, and
+// nothing else, at the first clock read or baseline write inside its decide
+// function, after its clock-free rows.
+func Decide(ctx context.Context, s State, cmd Command, nowMs uint64, opts FoldOptions, oracle LegalityOracle, p Proof) (Decision, error) {
+	d, err := decide(ctx, s, cmd, nowMs, opts, oracle, p)
+	if err == nil && p.Required && len(d.Events) > 0 && usesProof(cmd) {
+		d.UnderProof = true
+	}
+	return d, err
+}
+
+func decide(ctx context.Context, s State, cmd Command, nowMs uint64, opts FoldOptions, oracle LegalityOracle, p Proof) (Decision, error) {
 	switch c := cmd.(type) {
 	case CmdMove:
-		return decideMove(ctx, s, c, nowMs, opts, oracle)
+		return decideMove(ctx, s, c, nowMs, opts, oracle, p)
 	case CmdTickFlag:
-		return decideTick(ctx, s, nowMs, opts, oracle)
+		return decideTick(ctx, s, nowMs, opts, oracle, p)
 	case CmdStartClock:
 		var d Decision
 		if s.Phase == PhaseLive && !s.ClockStartedSet {
+			if err := p.need(); err != nil {
+				return Decision{}, err
+			}
 			d.add(Event{Type: EvClockStarted, ClockStarted: &ClockStarted{ServerTS: nowMs}}, nil)
 			d.Effect = EffectClockStarted
 		}
@@ -208,7 +228,7 @@ func Decide(ctx context.Context, s State, cmd Command, nowMs uint64, opts FoldOp
 	case CmdProposeTakeback:
 		return decideProposeTakeback(s, c)
 	case CmdAcceptTakeback:
-		return decideAcceptTakeback(ctx, s, c, nowMs, opts, oracle)
+		return decideAcceptTakeback(ctx, s, c, nowMs, opts, oracle, p)
 	case CmdDeclineTakeback:
 		return decideDeclineTakeback(s, c)
 	case CmdFinishHalfTerminal:
@@ -224,7 +244,7 @@ func rejectMove(r RejectReason, serverPly uint32) Decision {
 
 // decideMove implements the §4 idempotency table (rows in order), then the
 // flag check, then the one engine call.
-func decideMove(ctx context.Context, s State, c CmdMove, nowMs uint64, opts FoldOptions, oracle LegalityOracle) (Decision, error) {
+func decideMove(ctx context.Context, s State, c CmdMove, nowMs uint64, opts FoldOptions, oracle LegalityOracle, p Proof) (Decision, error) {
 	if s.Phase == PhaseNone {
 		return rejectMove(RejectUnknownGame, 0), nil
 	}
@@ -263,6 +283,11 @@ func decideMove(ctx context.Context, s State, c CmdMove, nowMs uint64, opts Fold
 	// change. The opponent's clock starts at nowMs, when the move is processed
 	// (MovePlayed.ServerTS), so time the frame spent queued in the server is
 	// charged to neither seat.
+	// The first clock read: every clock-free row above has answered already, so a
+	// re-ack, a move on an ended game and every other cheap reject needs no proof.
+	if err := p.need(); err != nil {
+		return Decision{}, err
+	}
 	chargeMs := moveTimeMs(s, c, nowMs)
 	// The flag check: a move that arrives after the mover's time ran out ends
 	// the game by flag (no refund, no MovePlayed).
@@ -271,7 +296,7 @@ func decideMove(ctx context.Context, s State, c CmdMove, nowMs uint64, opts Fold
 	cl := s.Clock
 	if s.Ply >= firstMovePlies {
 		var clkErr error
-		cl, clkErr = s.Clock.Apply(opts.TimeControl, int(c.Seat), s.ElapsedMs(chargeMs, nil))
+		cl, clkErr = s.Clock.Apply(opts.TimeControl, int(c.Seat), s.ElapsedMs(chargeMs, p.Gaps))
 		if clkErr != nil {
 			if errors.Is(clkErr, clock.ErrFlagged) {
 				d, err := flagDecision(ctx, s, c.Seat, oracle)
@@ -327,14 +352,22 @@ func moveTimeMs(s State, c CmdMove, nowMs uint64) uint64 {
 
 // decideTick is the idle flag check (§3.5): charge the side to move up to now
 // from the CURRENT state, so after a rewind the right seat is charged.
-func decideTick(ctx context.Context, s State, nowMs uint64, opts FoldOptions, oracle LegalityOracle) (Decision, error) {
-	if firstMoveTimedOut(s, nowMs, opts, nil) {
+func decideTick(ctx context.Context, s State, nowMs uint64, opts FoldOptions, oracle LegalityOracle, p Proof) (Decision, error) {
+	// A tick on an ended or unstarted game, or one with no running clock, is a
+	// no-op that reads no clock and needs no proof.
+	firstMovePending := s.Phase == PhaseLive && s.ClockStartedSet && s.HalfTerminal == nil && s.Ply < firstMovePlies
+	if s.RunningSeat() != NoSeat || firstMovePending {
+		if err := p.need(); err != nil {
+			return Decision{}, err
+		}
+	}
+	if firstMoveTimedOut(s, nowMs, opts, p.Gaps) {
 		return abortDecision(SystemActor), nil
 	}
 	if s.RunningSeat() == NoSeat {
 		return Decision{}, nil
 	}
-	if flagged, err := sideToMoveFlagged(s, nowMs, opts, nil); err != nil || !flagged {
+	if flagged, err := sideToMoveFlagged(s, nowMs, opts, p.Gaps); err != nil || !flagged {
 		return Decision{}, err
 	}
 	return flagDecision(ctx, s, s.TurnIdx, oracle)
@@ -560,9 +593,9 @@ func decideProposeTakeback(s State, c CmdProposeTakeback) (Decision, error) {
 
 // decideAcceptTakeback is TAKEBACK_ACCEPT (§5.2 step 2): only a matching
 // request from the other seat is accepted; the flag check runs first.
-func decideAcceptTakeback(ctx context.Context, s State, c CmdAcceptTakeback, nowMs uint64, opts FoldOptions, oracle LegalityOracle) (Decision, error) {
-	p := s.PendingTakeback
-	if s.Phase != PhaseLive || p == nil || p.By == c.By || p.AtPly != c.AtPly || s.HalfTerminal != nil {
+func decideAcceptTakeback(ctx context.Context, s State, c CmdAcceptTakeback, nowMs uint64, opts FoldOptions, oracle LegalityOracle, p Proof) (Decision, error) {
+	pt := s.PendingTakeback
+	if s.Phase != PhaseLive || pt == nil || pt.By == c.By || pt.AtPly != c.AtPly || s.HalfTerminal != nil {
 		if s.Phase == PhaseEnded {
 			return Decision{}, nil
 		}
@@ -571,12 +604,15 @@ func decideAcceptTakeback(ctx context.Context, s State, c CmdAcceptTakeback, now
 	if err := takebackAllowed(s); err != nil {
 		return Decision{}, err
 	}
-	if flagged, err := sideToMoveFlagged(s, nowMs, opts, nil); err != nil {
+	if err := p.need(); err != nil { // the first clock read
+		return Decision{}, err
+	}
+	if flagged, err := sideToMoveFlagged(s, nowMs, opts, p.Gaps); err != nil {
 		return Decision{}, err
 	} else if flagged {
 		return flagDecision(ctx, s, s.TurnIdx, oracle) // no refund for a flagged player
 	}
-	toPly, err := TakebackToPly(s, *p)
+	toPly, err := TakebackToPly(s, *pt)
 	if err != nil {
 		return Decision{}, err
 	}

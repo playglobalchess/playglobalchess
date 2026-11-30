@@ -126,6 +126,13 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 		s.send(ctx, c, errorMsg(codec.ECProtocolViolation, "rated play is not available"))
 		return true
 	}
+	// No proof, no new game: the only creation path is gated here, before any
+	// pool lookup. The wire has no SERVER_BUSY until the protocol bump (GS-9 step
+	// 4), so the reply is INTERNAL for now; a client treats it as a failed SEEK.
+	if s.proofLapsed() {
+		s.send(ctx, c, errorMsg(codec.ECInternal, "server busy"))
+		return true
+	}
 	// The pool decides the clock, not the client (#93): refuse an unknown pool or
 	// a time_control other than the pool's, and check the control resolves,
 	// all BEFORE enqueue, so a bad value can never create a durable game.
@@ -335,6 +342,10 @@ func (s *Server) armFlagTicker(gameID string) {
 		// does not move it.
 		var retryAt time.Time
 		for {
+			// Taken BEFORE the deadline is read and the check runs: a restoration
+			// that lands after this read closes r, so the ticker cannot sleep
+			// through it (GS-9 section 6). Nil with the switch off.
+			r := s.restored()
 			wait, armed := time.Duration(0), true
 			switch tk := sess.NextTick(); {
 			case !retryAt.IsZero():
@@ -375,6 +386,16 @@ func (s *Server) armFlagTicker(gameID string) {
 					return
 				}
 				continue // re-read the deadline
+			case <-r:
+				// A restoration: start a clock that could not start while the proof
+				// was lapsed, then fall through to the check as the timer does. The
+				// start can still say ErrNoProof; the check handles that.
+				if _, ok := s.reg.Get(gameID); !ok {
+					return
+				}
+				ectx, ecancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
+				_ = sess.EnsureClockStarted(ectx)
+				ecancel()
 			case <-t.C:
 			}
 			if _, ok := s.reg.Get(gameID); !ok {
@@ -387,6 +408,23 @@ func (s *Server) armFlagTicker(gameID string) {
 			ctx, cancel := context.WithTimeout(s.reg.rootCtx, s.endTimeout())
 			over, err := sess.TickGameOver(ctx)
 			cancel()
+			if errors.Is(err, game.ErrNoProof) {
+				// An outcome, not a failure: no log, no backoff count. Park on the r
+				// taken BEFORE the check (a restoration since then has closed it and
+				// wakes us at once), with one interval as the fallback, so a due,
+				// past deadline never spins into a hot loop for the whole pause.
+				pt := time.NewTimer(iv)
+				select {
+				case <-s.reg.rootCtx.Done():
+					pt.Stop()
+					return
+				case <-sess.Closed():
+				case <-r:
+				case <-pt.C:
+				}
+				pt.Stop()
+				continue
+			}
 			if err != nil {
 				if s.reg.rootCtx.Err() != nil {
 					return // shutting down: the error is the cancelled context
@@ -575,6 +613,13 @@ func (s *Server) handleMove(ctx context.Context, c Conn, st *connState, p *codec
 		// No ack (NFR-7). The session already re-read the stream to confirm an
 		// ambiguous commit (#89), so this means the move is not known to have
 		// happened, not that it certainly did not. A client should RESYNC.
+		if errors.Is(err, game.ErrNoProof) {
+			// No proof: nothing was decided and nothing written, so the move was
+			// NOT applied. MOVE_REJECTED{SERVER_BUSY} needs the protocol bump (GS-9
+			// step 4); until then this is ERROR, which a client answers with RESYNC.
+			s.send(ctx, c, errorMsg(codec.ECInternal, "server busy: move not applied"))
+			return true
+		}
 		s.send(ctx, c, errorMsg(codec.ECInternal, "move not confirmed"))
 		return true
 	}
@@ -770,6 +815,8 @@ func (s *Server) broadcastState(ctx context.Context, gameID string, snap session
 // mapSessionErr maps a session command sentinel to the authoritative wire reply.
 func mapSessionErr(gameID string, err error) codec.ServerMsg {
 	switch {
+	case errors.Is(err, game.ErrNoProof):
+		return errorMsg(codec.ECInternal, "server busy") // SERVER_BUSY waits for GS-9 step 4
 	case errors.Is(err, session.ErrAbortTooLate):
 		return errorMsg(codec.ECProtocolViolation, "too late to abort — resign instead")
 	case errors.Is(err, session.ErrNoDrawToAccept):

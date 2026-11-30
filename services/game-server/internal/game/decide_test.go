@@ -305,7 +305,7 @@ func TestDrawOfferRules(t *testing.T) {
 // tryState decides cmd against an explicitly supplied state (for exact-boundary
 // checks that would otherwise need dozens of plies of setup).
 func (m *sim) tryState(s State, cmd Command) (Decision, error) {
-	return Decide(context.Background(), s, cmd, m.now, m.opts, m.o)
+	return Decide(context.Background(), s, cmd, m.now, m.opts, m.o, Proof{})
 }
 
 // (d) MOVE idempotency: the §4 rows, in order.
@@ -414,7 +414,7 @@ func TestMoveIdempotencyTable(t *testing.T) {
 	})
 
 	t.Run("move before the game exists", func(t *testing.T) {
-		d, err := Decide(context.Background(), initialState(), CmdMove{Seat: 0, PlyExpected: 1, UCI: "x"}, 1, baseOpts(), newFakeOracle())
+		d, err := Decide(context.Background(), initialState(), CmdMove{Seat: 0, PlyExpected: 1, UCI: "x"}, 1, baseOpts(), newFakeOracle(), Proof{})
 		if err != nil || !d.Move.Rejected || d.Move.Reason != RejectUnknownGame {
 			t.Fatalf("%+v %v", d.Move, err)
 		}
@@ -715,7 +715,7 @@ func TestClockStartAndCharging(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if d, _ := Decide(context.Background(), s, CmdStartClock{}, 1, baseOpts(), newFakeOracle()); len(d.Events) != 0 {
+		if d, _ := Decide(context.Background(), s, CmdStartClock{}, 1, baseOpts(), newFakeOracle(), Proof{}); len(d.Events) != 0 {
 			t.Fatalf("started a clock in %s", s.Phase)
 		}
 		m := newSim(t, false)
@@ -927,7 +927,7 @@ func TestFinishHalfTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err := Decide(context.Background(), s, CmdFinishHalfTerminal{}, 9, baseOpts(), o)
+	d, err := Decide(context.Background(), s, CmdFinishHalfTerminal{}, 9, baseOpts(), o, Proof{})
 	if err != nil || len(d.Events) != 1 || d.Events[0].GameEnded.Termination != TermFlag {
 		t.Fatalf("%+v %v", d, err)
 	}
@@ -944,14 +944,14 @@ func TestFinishHalfTerminal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d, err = Decide(context.Background(), s, CmdFinishHalfTerminal{}, 9, baseOpts(), o)
+	d, err = Decide(context.Background(), s, CmdFinishHalfTerminal{}, 9, baseOpts(), o, Proof{})
 	if err != nil || len(d.Events) != 1 || d.Events[0].GameEnded.Termination != TermMate ||
 		d.Events[0].GameEnded.ResultVector[black] != ResultWin {
 		t.Fatalf("%+v %v", d, err)
 	}
 
 	// Nothing to finish on a healthy live game.
-	if d, _ := Decide(context.Background(), m0(t).s, CmdFinishHalfTerminal{}, 9, baseOpts(), o); len(d.Events) != 0 {
+	if d, _ := Decide(context.Background(), m0(t).s, CmdFinishHalfTerminal{}, 9, baseOpts(), o, Proof{}); len(d.Events) != 0 {
 		t.Fatal("finished a healthy game")
 	}
 }
