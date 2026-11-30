@@ -199,7 +199,12 @@ func decodeItem(raw map[string]ddbtypes.AttributeValue) (game.Event, error) {
 	if ver != currentEncodingVersion {
 		// A future build adds a decode branch per known version; this build
 		// refuses a version it cannot faithfully replay rather than misdecode.
-		return game.Event{}, fmt.Errorf("store: unknown encoding_version %d (this build speaks %d) — refusing to misdecode (NFR-9)", ver, currentEncodingVersion)
+		err := fmt.Errorf("store: unknown encoding_version %d (this build speaks %d) — refusing to misdecode (NFR-9)", ver, currentEncodingVersion)
+		if ver > currentEncodingVersion {
+			// Written by a newer build: the typed "needs a newer node" answer (#187).
+			err = fmt.Errorf("%w: %w", game.ErrUnknownEvent, err)
+		}
+		return game.Event{}, err
 	}
 	payAttr, ok := raw["payload"].(*ddbtypes.AttributeValueMemberB)
 	if !ok {
@@ -207,7 +212,14 @@ func decodeItem(raw map[string]ddbtypes.AttributeValue) (game.Event, error) {
 	}
 	_, ev, err := codec.DecodeEvent(payAttr.Value)
 	if err != nil {
-		return game.Event{}, fmt.Errorf("store: decode event frame: %w", err)
+		err = fmt.Errorf("store: decode event frame: %w", err)
+		if codec.IsUnknownType(err) || codec.IsUnsupportedVersion(err) {
+			// An event type or frame version this build does not know: a newer
+			// node wrote it. Typed so no caller mistakes it for a corrupt stream
+			// or deletes the game's rows (#187).
+			err = fmt.Errorf("%w: %w", game.ErrUnknownEvent, err)
+		}
+		return game.Event{}, err
 	}
 	return ev, nil
 }

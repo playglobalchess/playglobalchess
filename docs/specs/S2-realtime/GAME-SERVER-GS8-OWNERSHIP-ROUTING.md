@@ -210,7 +210,12 @@ part of stage 1.
   that is wrong for good (no stream, a stream that does not seat the user, an
   unknown time control, a stream the engine cannot fold) is deleted instead, so
   it cannot lock the user out. An event type this build does not know
-  (`ErrUnknownEvent`, a newer build's stream) never deletes a row. Nothing here
+  (`ErrUnknownEvent`, a newer build's stream) never deletes a row. The store
+  returns `ErrUnknownEvent` for an event type code, a frame version or an
+  `encoding_version` above its own, at decode time (#187), so the same rule holds for
+  a stream a newer build wrote, not only for a fold error; a corrupt or older
+  stream stays a plain error. Not built: a per-stream minimum-reader version, and
+  routing a game away from a node that cannot read it (stage 2). Nothing here
   stops a logged-in user from SEEKing while a game is live; that guard is #105.
 - **An ambiguous opening.** If `createGame` times out, the matchmaker re-reads
   the stream as `committedAnyway` does and treats a committed opening as paired,

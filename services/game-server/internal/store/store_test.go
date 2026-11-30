@@ -390,6 +390,75 @@ func TestLoadUnknownEncodingVersionErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("Load accepted an unknown encoding_version — must refuse (NFR-9)")
 	}
+	if !errors.Is(err, game.ErrUnknownEvent) {
+		t.Fatalf("a newer encoding_version is %v, want game.ErrUnknownEvent (#187)", err)
+	}
+}
+
+// An encoding_version OLDER than this build's is not "a newer node wrote it".
+func TestLoadOlderEncodingVersionIsNotNeedsNewerNode(t *testing.T) {
+	s, f := newTestStore(t)
+	ctx := context.Background()
+	sid := "game/oldver"
+	if err := s.Append(ctx, sid, 0, gameCreated()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	f.mu.Lock()
+	for k, it := range f.items {
+		it["encoding_version"] = &ddbtypes.AttributeValueMemberN{Value: "0"}
+		f.items[k] = it
+	}
+	f.mu.Unlock()
+	_, err := s.Load(ctx, sid)
+	if err == nil || errors.Is(err, game.ErrUnknownEvent) {
+		t.Fatalf("an older encoding_version gave %v, want a plain error", err)
+	}
+}
+
+// #187: a stored event whose type code this build does not know (a newer node
+// appended it) loads as the typed "needs a newer node" error, not a decode error.
+func TestLoadUnknownEventTypeIsNeedsNewerNode(t *testing.T) {
+	s, f := newTestStore(t)
+	ctx := context.Background()
+	sid := "game/newtype"
+	if err := s.Append(ctx, sid, 0, gameCreated()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	f.mu.Lock()
+	for k, it := range f.items {
+		p := it["payload"].(*ddbtypes.AttributeValueMemberB)
+		b := append([]byte(nil), p.Value...)
+		// The stored frame is stream_id (length byte + bytes), seq (one varint
+		// byte for seq 0), then the event type byte (section 4A.8).
+		b[1+len(sid)+1] = 0x7E // a type code no build knows yet
+		it["payload"] = &ddbtypes.AttributeValueMemberB{Value: b}
+		f.items[k] = it
+	}
+	f.mu.Unlock()
+	_, err := s.Load(ctx, sid)
+	if !errors.Is(err, game.ErrUnknownEvent) {
+		t.Fatalf("Load of an unknown event type: %v, want game.ErrUnknownEvent", err)
+	}
+}
+
+// Corruption is not "needs a newer node": a truncated frame stays a plain error.
+func TestLoadCorruptFrameIsNotNeedsNewerNode(t *testing.T) {
+	s, f := newTestStore(t)
+	ctx := context.Background()
+	sid := "game/corrupt"
+	if err := s.Append(ctx, sid, 0, gameCreated()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	f.mu.Lock()
+	for k, it := range f.items {
+		it["payload"] = &ddbtypes.AttributeValueMemberB{Value: []byte{1}}
+		f.items[k] = it
+	}
+	f.mu.Unlock()
+	_, err := s.Load(ctx, sid)
+	if err == nil || errors.Is(err, game.ErrUnknownEvent) {
+		t.Fatalf("a truncated frame gave %v, want a plain error", err)
+	}
 }
 
 // New fails fast when the table is unreachable (startup guard).
