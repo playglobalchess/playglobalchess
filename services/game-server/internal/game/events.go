@@ -96,6 +96,9 @@ const (
 	TermFiftyMove             Termination = 0x08
 	TermInsufficient          Termination = 0x09
 	TermTimeoutVsInsufficient Termination = 0x0A
+	// TermAbortOutage (GS-9 section 8): a long real service gap voided the game.
+	// Only the outage rule produces it, right after Aborted{SystemActor}.
+	TermAbortOutage Termination = 0x0B
 )
 
 // Result is a per-seat outcome (SPEC-S2-PROTOCOL §4A.3: 0=loss, 1=draw, 2=win).

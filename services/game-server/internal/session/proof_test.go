@@ -24,6 +24,8 @@ type fakeSvc struct {
 	calls      int
 	lapseAfter int // when > 0, Snapshot reports a lapsed proof after this many calls
 	restored   chan struct{}
+	long       int64 // LongRealStartMs reported in the snapshot
+	enabledAt  int64 // EnabledAtMs reported (0: 1)
 }
 
 func newFakeSvc(fc *fakeClock, ready bool) *fakeSvc {
@@ -46,9 +48,13 @@ func (f *fakeSvc) Snapshot() *service.Snapshot {
 	if f.lapseAfter > 0 && f.calls > f.lapseAfter {
 		ready = false
 	}
+	en := f.enabledAt
+	if en == 0 {
+		en = 1
+	}
 	return &service.Snapshot{
 		RenewedMs: f.fc.now().UnixMilli(), Ready: ready, Gaps: f.gaps,
-		EnabledAtMs: 1, Enabled: true,
+		EnabledAtMs: en, Enabled: true, LongRealStartMs: f.long,
 	}
 }
 

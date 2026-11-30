@@ -36,6 +36,9 @@ func (s *Session) proofAt(snap *service.Snapshot, nowMs uint64) game.Proof {
 		Required: true,
 		Fresh:    snap.Fresh(int64(nowMs), s.svc.StaleMs()),
 		Gaps:     s.gapsFor(snap),
+
+		LongRealStartMs: longStartFor(snap),
+		CreatedMs:       s.createdMs,
 	}
 }
 
@@ -71,4 +74,15 @@ func (s *Session) tickGaps() game.Gaps {
 		return s.gapsFor(snap)
 	}
 	return nil
+}
+
+// longStartFor is the snapshot's long-gap start with history cut off: a gap
+// that began before the switch was turned on does nothing (spec section 10), so
+// it never voids a game. A gap straddling enabled_at_ms is also ignored, which
+// errs toward not aborting: its clipped length may be under T.
+func longStartFor(snap *service.Snapshot) int64 {
+	if snap.LongRealStartMs < snap.EnabledAtMs {
+		return 0
+	}
+	return snap.LongRealStartMs
 }

@@ -667,6 +667,9 @@ func (s *Server) handleMove(ctx context.Context, c Conn, st *connState, p *codec
 	switch {
 	case out.Rejected:
 		s.send(ctx, c, rejectMove(p.GameID, out.PlyExpected, uint8(out.Reason)))
+	case out.Voided:
+		// A long outage voided the game (GS-9 section 8); the move was not processed.
+		s.broadcastGameEnd(p.GameID)
 	case out.Flagged:
 		// The move arrived after the clock expired: the session appended the
 		// ClockFlagged+GameEnded ending. Broadcast GAME_END to both seats.

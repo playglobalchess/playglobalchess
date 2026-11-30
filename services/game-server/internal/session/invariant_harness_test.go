@@ -275,9 +275,15 @@ func fieldDiff(a, b game.State) string {
 	va, vb := reflect.ValueOf(a), reflect.ValueOf(b)
 	var out []string
 	for i := 0; i < va.NumField(); i++ {
+		if !va.Type().Field(i).IsExported() {
+			continue // unexported fields (prevSystemAbort) are covered by the whole-State check below
+		}
 		if !reflect.DeepEqual(va.Field(i).Interface(), vb.Field(i).Interface()) {
 			out = append(out, fmt.Sprintf("%s %+v vs %+v", va.Type().Field(i).Name, va.Field(i).Interface(), vb.Field(i).Interface()))
 		}
+	}
+	if len(out) == 0 && !reflect.DeepEqual(a, b) {
+		out = append(out, "an unexported field differs")
 	}
 	return strings.Join(out, "; ")
 }
