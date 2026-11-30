@@ -141,7 +141,7 @@ already carries `TermAbortOutage`), the web TS mirror
 
 **Rollout constraints (from the codec review).**
 - **Rollback.** A v1.3 build cannot decode a stored `GameEnded{ABORT_OUTAGE 0x0B}`: the whole game fails to load. The server must not write `0x0B` until every reader of the event store runs v1.4. Build step 5 (the switch) is gated on this as well as on steps 3 and 4.
-- **Web client.** Until build step 4, a v1.4 web client treats `ERROR{SERVER_BUSY}` as a generic sticky error, shows `MOVE_REJECTED{SERVER_BUSY}` as an unknown reject, and drops `SERVICE_STATUS`. That is harmless only while no server sends them, so step 5 must not ship before step 4.
+- **Web client.** Before step 4 (PR 4, WEB-F01 section 3.6) a v1.4 web client treated `ERROR{SERVER_BUSY}` as a generic sticky error, shows `MOVE_REJECTED{SERVER_BUSY}` as an unknown reject, and drops `SERVICE_STATUS`. That is harmless only while no server sends them, so step 5 must not ship before step 4.
 - **What the codec does not enforce.** `ABORT_OUTAGE` requires an all-draws result vector, but the codec only checks that the termination is a known value. The all-draws rule is enforced by the Go fold (`game/statemachine.go`, the `ABORT_OUTAGE` case), not on the wire.
 
 ## 9. Acceptance criteria
@@ -154,8 +154,8 @@ already carries `TermAbortOutage`), the web TS mirror
 - [x] Sections 2 to 4 folded into `PROTOCOL.md` (wire 1.4), docs-check green.
 - [x] Section 5 rows for no-proof MOVE, TAKEBACK_ACCEPT and SEEK, and the voided game, folded into `PROTOCOL.md` with the server replies (step 3a).
 - [x] Section 5 pause-notice row folded into `PROTOCOL.md` with the notice (step 3b).
-- [ ] The MOVE-resend exemption folded into `PROTOCOL.md`, with the web client (step 4).
-- [ ] Web client contract tests for the exemption: no resend after a send with no reply; resend after `SERVER_BUSY`; discard and `RESYNC` for any other reply.
+- [x] The MOVE-resend exemption folded into `PROTOCOL.md`, with the web client (step 4).
+- [x] Web client contract tests for the exemption: no resend after a send with no reply; resend after `SERVER_BUSY`; discard and `RESYNC` for any other reply.
 
 ## 10. Open questions
 

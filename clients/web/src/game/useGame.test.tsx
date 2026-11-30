@@ -318,3 +318,135 @@ describe("useGame", () => {
     expect(countMsgs(h.fake(), "Takeback")).toBe(0);
   });
 });
+
+// --- v1.4 (ADR-20): the client holds the move (WEB-F01 section 3.6) ---------
+
+const startState: ServerMsg = {
+  State: { game_id: "g1", state: sb("rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1", 0, [300000, 300000]) },
+};
+const paused: ServerMsg = { ServiceStatus: { paused: true, since_ms: 1_700_000_000_000n } };
+const resumed: ServerMsg = { ServiceStatus: { paused: false, since_ms: 0n } };
+const busy: ServerMsg = { MoveRejected: { game_id: "g1", ply_expected: 1, reason: 7 } };
+
+function moveFrames(fake: FakeSocket): { game_id: string; ply_expected: number; uci: string }[] {
+  return fake.sentMsgs().flatMap((m) => ("Move" in m ? [m.Move] : []));
+}
+
+describe("useGame: the pending move (v1.4)", () => {
+  it("a move made during a pause is not sent, and is sent once after STATE and paused:false", () => {
+    const h = mountHook();
+    act(() => h.fake().open());
+    act(() => h.fake().push(matched));
+    act(() => h.fake().push(paused));
+    act(() => h.get().commands.move("e2e4"));
+    expect(h.get().state.pendingMove?.uci).toBe("e2e4");
+    expect(moveFrames(h.fake())).toHaveLength(0);
+    // Restoration order: STATE first, then paused:false.
+    act(() => h.fake().push(startState));
+    expect(moveFrames(h.fake())).toHaveLength(0);
+    act(() => h.fake().push(resumed));
+    expect(moveFrames(h.fake())).toEqual([{ game_id: "g1", ply_expected: 1, uci: "e2e4" }]);
+    // A later re-render or STATE never writes it a second time.
+    act(() => h.fake().push(startState));
+    expect(moveFrames(h.fake())).toHaveLength(1);
+  });
+
+  it("a move made while the connection is down is sent after the reconnect and its STATE", () => {
+    vi.useFakeTimers();
+    try {
+      const h = mountHook();
+      act(() => h.fake().open());
+      act(() => h.fake().push(matched));
+      const first = h.fake();
+      act(() => first.close()); // the server went away
+      act(() => h.get().commands.move("e2e4"));
+      expect(moveFrames(first)).toHaveLength(0);
+      act(() => {
+        vi.advanceTimersByTime(600); // the socket's reconnect back-off
+      });
+      expect(fakes.length).toBe(2);
+      act(() => h.fake().open());
+      expect(moveFrames(h.fake())).toHaveLength(0); // not before the STATE
+      act(() => h.fake().push(startState));
+      expect(moveFrames(h.fake())).toEqual([{ game_id: "g1", ply_expected: 1, uci: "e2e4" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a move that was written is never written again after the connection drops", () => {
+    vi.useFakeTimers();
+    try {
+      const h = mountHook();
+      act(() => h.fake().open());
+      act(() => h.fake().push(matched));
+      act(() => h.get().commands.move("e2e4"));
+      expect(moveFrames(h.fake())).toHaveLength(1);
+      act(() => h.fake().close()); // dropped with no reply
+      expect(h.get().state.pendingMove).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      act(() => h.fake().open());
+      act(() => h.fake().push(startState)); // the reconnect's STATE: still ply 0
+      expect(moveFrames(h.fake())).toHaveLength(0); // the new socket never got it
+      expect(h.get().state.pendingMove).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("SERVER_BUSY: the move is sent again after 1 s, then 2 s, and stops on MOVE_ACCEPTED", () => {
+    vi.useFakeTimers();
+    try {
+      const h = mountHook();
+      act(() => h.fake().open());
+      act(() => h.fake().push(matched));
+      act(() => h.get().commands.move("e2e4"));
+      expect(moveFrames(h.fake())).toHaveLength(1);
+      act(() => h.fake().push(busy));
+      expect(h.get().state.lastReject).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(900);
+      });
+      expect(moveFrames(h.fake())).toHaveLength(1); // not yet
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(moveFrames(h.fake())).toHaveLength(2); // after 1 s
+      act(() => h.fake().push(busy));
+      act(() => {
+        vi.advanceTimersByTime(1900);
+      });
+      expect(moveFrames(h.fake())).toHaveLength(2); // the second wait is 2 s
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(moveFrames(h.fake())).toHaveLength(3);
+      act(() => h.fake().push({ MoveAccepted: { game_id: "g1", ply: 1, uci: "e2e4", clock_after_ms: 299000 } }));
+      act(() => {
+        vi.advanceTimersByTime(20000);
+      });
+      expect(moveFrames(h.fake())).toHaveLength(3);
+      expect(h.get().state.pendingMove).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("SERVER_BUSY then a pause notice: paused:false sends the move without waiting for the timer", () => {
+    vi.useFakeTimers();
+    try {
+      const h = mountHook();
+      act(() => h.fake().open());
+      act(() => h.fake().push(matched));
+      act(() => h.get().commands.move("e2e4"));
+      act(() => h.fake().push(busy));
+      act(() => h.fake().push(paused));
+      act(() => h.fake().push(resumed));
+      expect(moveFrames(h.fake())).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

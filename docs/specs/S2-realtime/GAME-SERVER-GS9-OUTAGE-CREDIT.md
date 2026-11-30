@@ -1094,7 +1094,7 @@ precedence (v0.4 S8) and the abort write bound (v0.4 S10) by §6 and §8; the
 - A voided game's ending (`GAME_END{ABORT_OUTAGE, all draws}`) is now sent to both
   seats, whether a MOVE or the restoration ended it. Before the codec could not
   encode it, and the tests only checked the store (step 3a note above).
-- Still to come: the web client's pending move (PR 4). The switch (step 5) needs all of them and the
+- The web client's pending move and pause notice are PR 4 (WEB-F01 section 3.6). The switch (step 5) needs all of them and the
   rollout constraints in `PROTOCOL-V1.4-OUTAGE.md` section 8.
 
 **As built (build step 4, PR 3b: the pause notice)** (`transport/notice.go`).

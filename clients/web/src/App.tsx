@@ -114,7 +114,18 @@ function GameView({ token }: { token: string }): React.JSX.Element {
         <p role="alert">
           {state.error === ErrorCode.UnsupportedVersion
             ? t("error.unsupported_version")
-            : t("error.generic")}
+            : state.error === ErrorCode.ServerBusy
+              ? t("error.server_busy")
+              : t("error.generic")}
+        </p>
+      ) : null}
+
+      {/* Pause notice (GS-9 section 7): the server has no proof, or the
+          connection is down in a game. The clocks stand still meanwhile. */}
+      {state.phase === "playing" && (state.paused || !state.connected) ? (
+        <p role="status">
+          {t("game.paused")}
+          {state.pendingMove != null && !state.pendingMove.sent ? ` ${t("game.paused.move_waiting")}` : null}
         </p>
       ) : null}
 
@@ -139,7 +150,7 @@ function GameView({ token }: { token: string }): React.JSX.Element {
 
       {state.position != null ? (
         <>
-          <ClockBar clocks={state.clocks} clockRun={state.clockRun} mySeat={state.mySeat} />
+          <ClockBar clocks={state.clocks} clockRun={state.clockRun} mySeat={state.mySeat} frozenAt={state.frozenAt} />
           <p>{myTurn ? t("game.turn.yours") : t("game.turn.theirs")}</p>
           <Board
             position={state.position}
