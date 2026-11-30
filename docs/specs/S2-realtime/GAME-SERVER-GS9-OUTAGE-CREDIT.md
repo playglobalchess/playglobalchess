@@ -1119,7 +1119,18 @@ precedence (v0.4 S8) and the abort write bound (v0.4 S10) by §6 and §8; the
   capped at the 30 s window: 6,000 live games at R = 200 take 30 s, and more take
   longer, with the clients paused for that long. A game whose STATE read fails or
   times out is skipped; its client recovers by RESYNC. A pause shorter than P is
-  never announced. A connection registered between the poll and its own
-  `noticeOnAuth` can get `paused:true` twice, which is idempotent for a client that
-  keeps the latest status. The notice is not sent while the switch is off.
+  never announced, and neither is one that ends while a restoration runs (the
+  clients then get `paused:false` without having seen the second lapse). A
+  connection registered between the poll and its own `noticeOnAuth` can get
+  `paused:true` twice, which is idempotent for a client that keeps the latest
+  status. The notice is not sent while the switch is off.
+- **Review of #255.** The live list is read again after each pass (at most 3), so a
+  game built mid-restoration gets its STATE before `paused:false`. All the STATE
+  pushes of one restoration share a budget of 60 s (twice the wake window), and the
+  2 s per-game read cap counts against it: stuck sessions can delay `paused:false`
+  by at most that budget, after which the remaining games are skipped (their clients
+  RESYNC) and `paused:false` still goes out. `SetService` is once-only and panics on
+  a second call, because the watcher reads the source without a lock. A node that is
+  superseded stays announced as paused (it never sends `paused:false`). `since_ms`
+  is `0`, meaning unknown, when the node had never renewed (not Ready, not loaded).
 

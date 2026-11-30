@@ -166,11 +166,13 @@ func TestARelapseDuringRestorationDoesNotSayResumed(t *testing.T) {
 	}
 }
 
-// With no service (the switch off) nothing is ever sent.
+// With no service (the switch off) nothing is ever sent, even if the watcher
+// runs: its poll finds no service and does nothing.
 func TestNoNoticeWithoutAService(t *testing.T) {
 	h := newHarness(t)
 	defer h.cancel()
 	fastNotice(h)
+	h.srv.startNotice() // SetService never starts it without a service; force it
 	ctx := context.Background()
 	ca, _, _, _, _ := pair(t, h, ctx, "alice", "bob")
 	time.Sleep(150 * time.Millisecond)
@@ -201,5 +203,106 @@ func TestRestorationStatesArePaced(t *testing.T) {
 	// whole restoration takes a few ms.
 	if d := time.Since(start); d < 180*time.Millisecond {
 		t.Fatalf("paused:false after %v: three games at 10/s need at least ~200 ms", d)
+	}
+}
+
+// Review of #255: a game built while the restoration's STATEs go out is not in
+// the list taken at the start; a second pass still sends it its STATE before
+// paused:false.
+func TestAGameBuiltDuringRestorationStillGetsItsState(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	fastNotice(h)
+	svc := h.withProof(true)
+	ctx := context.Background()
+	pair(t, h, ctx, "alice", "bob")
+	svc.lapse()
+	lateCh := make(chan *fakeConn, 1)
+	once := false
+	h.srv.noticeAfterPass = func(pass int) {
+		if !once {
+			once = true
+			c, _, _, _, _ := pair(t, h, ctx, "carol", "dave")
+			lateCh <- c
+		}
+	}
+	// The watcher must have announced the pause before the hook builds a game.
+	waitUntil(t, 2*time.Second, "the pause to be announced", func() bool {
+		h.srv.notice.mu.Lock()
+		defer h.srv.notice.mu.Unlock()
+		return h.srv.notice.paused
+	})
+	svc.restore()
+	var late *fakeConn
+	select {
+	case late = <-lateCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the restoration never built the late game")
+	}
+	waitStatus(t, late, 2, "the late game's client to hear paused:false")
+	resumed, state := -1, -1
+	for i, m := range late.sent(t) {
+		if m.Type == codec.SMServiceStatus && !m.ServiceStatus.Paused {
+			resumed = i
+		}
+		if m.Type == codec.SMState {
+			state = i
+		}
+	}
+	if state < 0 || state > resumed {
+		t.Fatalf("late game: STATE at %d, paused:false at %d: want a STATE first", state, resumed)
+	}
+}
+
+// Review of #255: the STATE pushes share one budget; when it is spent the rest
+// are skipped and paused:false still goes out.
+func TestARestorationBudgetStillEndsWithResumed(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	fastNotice(h)
+	h.srv.abortRate = 10 // a slot every 100 ms: three games would take ~200 ms
+	h.srv.now = time.Now
+	h.srv.noticeBudget = 120 * time.Millisecond
+	svc := h.withProof(true)
+	ctx := context.Background()
+	ca, _, _, _, _ := pair(t, h, ctx, "a1", "b1")
+	pair(t, h, ctx, "a2", "b2")
+	pair(t, h, ctx, "a3", "b3")
+	svc.lapse()
+	waitStatus(t, ca, 1, "the pause notice")
+	start := time.Now()
+	svc.restore()
+	waitStatus(t, ca, 2, "paused:false despite the spent budget")
+	if d := time.Since(start); d > 190*time.Millisecond {
+		t.Fatalf("paused:false after %v: the 120 ms budget should have cut the pushes short", d)
+	}
+}
+
+// SetService is a once-only call (the watcher reads the source without a lock).
+func TestSetServiceTwicePanics(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	h.withProof(true)
+	defer func() {
+		if recover() == nil {
+			t.Fatal("a second SetService must panic")
+		}
+	}()
+	h.srv.SetService(newFakeProof(h.srv.reg.clockNow, true))
+}
+
+// A pause that ends between two polls is never announced (documented limit).
+func TestAPauseShorterThanOnePollIsNotAnnounced(t *testing.T) {
+	h := newHarness(t)
+	defer h.cancel()
+	h.srv.noticeEvery = 300 * time.Millisecond
+	svc := h.withProof(true)
+	ctx := context.Background()
+	ca, _, _, _, _ := pair(t, h, ctx, "alice", "bob")
+	svc.lapse()
+	svc.restore()
+	time.Sleep(700 * time.Millisecond)
+	if n := len(statuses(t, ca)); n != 0 {
+		t.Fatalf("%d notices for a pause shorter than one poll", n)
 	}
 }

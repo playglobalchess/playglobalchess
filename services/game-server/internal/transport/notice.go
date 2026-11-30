@@ -33,6 +33,11 @@ const (
 	defaultNoticeEvery = 500 * time.Millisecond // P
 	// noticeStateTimeout bounds one game's STATE read during a restoration.
 	noticeStateTimeout = 2 * time.Second
+	// defaultNoticeBudget bounds all of one restoration's STATE pushes: twice the
+	// wake window, so an evenly paced 6,000 games (30 s at R=200) fit.
+	defaultNoticeBudget = 2 * wakeWindowMax
+	// maxNoticePasses bounds how often the live list is read again.
+	maxNoticePasses = 3
 )
 
 // noticeState is the node's view of the pause the clients were told about.
@@ -108,6 +113,7 @@ func (s *Server) noticeStep(ctx context.Context) {
 	told := s.notice.paused
 	if lapsed && !told {
 		s.notice.paused, s.notice.sinceMs = true, snap.RenewedMs
+		log.Printf("transport: service paused since %d ms (0: unknown), clients told", snap.RenewedMs)
 		msg := statusMsg(true, snap.RenewedMs)
 		for _, c := range s.allConns() {
 			s.send(ctx, c, msg)
@@ -124,23 +130,53 @@ func (s *Server) noticeStep(ctx context.Context) {
 // restoreNotice pushes a STATE for every live game, paced, then tells every
 // connection paused:false. If the proof lapses again meanwhile, the clients are
 // left paused: the pause continues and they were already told.
+//
+// A game built while the pushes run (GS-8 adoption after Ready, a new match) is
+// not in the list taken at the start, so the list is read again until a pass
+// finds nothing new, at most maxNoticePasses times. The pushes share one budget:
+// when it is spent the rest are skipped (their clients RESYNC) and paused:false
+// still goes out, so stuck sessions cannot hold every client paused.
 func (s *Server) restoreNotice(ctx context.Context) {
+	budget := s.noticeBudget
+	if budget <= 0 {
+		budget = defaultNoticeBudget
+	}
+	pctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	b := newAbortBucket(s.abortRate, s.now)
-	for _, gid := range s.reg.liveIDs() {
-		if !b.wait(ctx, nil) {
-			return
+	pushed := map[string]bool{}
+	for pass := 0; pass < maxNoticePasses; pass++ {
+		fresh := 0
+		for _, gid := range s.reg.liveIDs() {
+			if pushed[gid] {
+				continue
+			}
+			pushed[gid] = true
+			fresh++
+			if !b.wait(pctx, nil) {
+				break // budget spent or shutting down
+			}
+			sess, ok := s.reg.Get(gid)
+			if !ok {
+				continue
+			}
+			sctx, scancel := context.WithTimeout(pctx, noticeStateTimeout)
+			snap, err := sess.StateSnapshot(sctx)
+			scancel()
+			if err != nil {
+				continue // gone or stuck: its own ticker and the client's RESYNC cover it
+			}
+			s.broadcastState(ctx, gid, snap)
 		}
-		sess, ok := s.reg.Get(gid)
-		if !ok {
-			continue
+		if s.noticeAfterPass != nil {
+			s.noticeAfterPass(pass)
 		}
-		cctx, cancel := context.WithTimeout(ctx, noticeStateTimeout)
-		snap, err := sess.StateSnapshot(cctx)
-		cancel()
-		if err != nil {
-			continue // gone or stuck: its own ticker and the client's RESYNC cover it
+		if fresh == 0 || pctx.Err() != nil {
+			break
 		}
-		s.broadcastState(ctx, gid, snap)
+	}
+	if ctx.Err() != nil {
+		return // shutting down
 	}
 	if s.noticeAfterStates != nil {
 		s.noticeAfterStates()

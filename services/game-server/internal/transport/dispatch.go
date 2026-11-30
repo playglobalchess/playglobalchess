@@ -55,6 +55,12 @@ type Server struct {
 	noticeOnce        sync.Once
 	noticeEvery       time.Duration
 	noticeAfterStates func()
+	// noticeAfterPass (tests only) runs after each pass of a restoration's STATE
+	// pushes. noticeBudget bounds the pushes (0: defaultNoticeBudget).
+	noticeAfterPass func(pass int)
+	noticeBudget    time.Duration
+	// setServiceOnce makes SetService a once-only call.
+	setServiceOnce sync.Once
 
 	// tickers holds the games whose flag ticker goroutine is running, so a game
 	// has at most one, and a rebuild after a drop gets one again (GS-8 4.2).
@@ -160,9 +166,19 @@ func (s *Server) SetService(src session.ProofSource) {
 	if v := reflect.ValueOf(src); src != nil && v.Kind() == reflect.Pointer && v.IsNil() {
 		src = nil
 	}
-	s.reg.service = src
-	if src != nil {
-		s.startNotice()
+	// The pause watcher reads reg.service without a lock for the life of the
+	// server, so the source is set once, before serving (review of #255). A later
+	// call would race the watcher and could strand clients as paused.
+	first := false
+	s.setServiceOnce.Do(func() {
+		first = true
+		s.reg.service = src
+		if src != nil {
+			s.startNotice()
+		}
+	})
+	if !first {
+		panic("transport: SetService called twice")
 	}
 }
 
