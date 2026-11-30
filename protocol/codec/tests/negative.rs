@@ -619,11 +619,18 @@ fn message_serde_variant_index_is_frozen() {
         9
     );
     assert_eq!(
+        si(ServerMsg::ServiceStatus {
+            paused: false,
+            since_ms: 0
+        }),
+        10
+    );
+    assert_eq!(
         si(ServerMsg::Error {
             code: ErrorCode::INTERNAL,
             msg: String::new()
         }),
-        10
+        11
     );
 }
 
@@ -763,7 +770,7 @@ fn state_invariant_2_termination_iff_ended() {
     assert_state_rejected(
         "unknown termination",
         pgc_protocol::StateBody {
-            termination: 0x0B,
+            termination: 0x0C,
             ..ended_state()
         },
     );
@@ -902,4 +909,102 @@ fn frame_at_cap_boundary_encodes() {
             Err(e) => panic!("unexpected error near cap: {e}"),
         }
     }
+}
+
+// --- v1.4 (ADR-20): SERVICE_STATUS, SERVER_BUSY, ABORT_OUTAGE ---------------
+
+fn service_status_frame(paused_byte: u8, since_ms: u64) -> Vec<u8> {
+    let mut f = vec![0x01, 0x8B, paused_byte];
+    f.extend(postcard::to_allocvec(&since_ms).unwrap());
+    f
+}
+
+#[test]
+fn service_status_round_trips_and_pins_its_bytes() {
+    for (paused, since, bytes) in [
+        (true, 5u64, vec![0x01, 0x8B, 0x01, 0x05]),
+        (false, 0u64, vec![0x01, 0x8B, 0x00, 0x00]),
+    ] {
+        let m = ServerMsg::ServiceStatus {
+            paused,
+            since_ms: since,
+        };
+        assert_eq!(encode_server(&m).unwrap(), bytes);
+        assert_eq!(decode_server(&bytes).unwrap(), m);
+    }
+}
+
+#[test]
+fn service_status_bad_bool_byte_is_malformed() {
+    assert!(matches!(
+        decode_server(&service_status_frame(0x02, 5)),
+        Err(CodecError::MalformedPayload(_))
+    ));
+}
+
+#[test]
+fn service_status_unpaused_with_since_is_malformed_both_ways() {
+    assert!(matches!(
+        decode_server(&service_status_frame(0x00, 7)),
+        Err(CodecError::MalformedPayload(_))
+    ));
+    let m = ServerMsg::ServiceStatus {
+        paused: false,
+        since_ms: 7,
+    };
+    assert!(matches!(
+        encode_server(&m),
+        Err(CodecError::MalformedPayload(_))
+    ));
+}
+
+#[test]
+fn service_status_with_trailing_bytes_is_rejected() {
+    let mut f = service_status_frame(0x01, 5);
+    f.push(0x00);
+    assert!(decode_server(&f).is_err());
+}
+
+#[test]
+fn v14_reason_and_error_code_past_the_set_are_rejected() {
+    let gid = GameId::from("f47ac10b-58cc-4372-a567-0e02b2c3d479");
+    let mut f = vec![0x01, 0x83];
+    f.extend(postcard::to_allocvec(&(gid.clone(), 3u32, 0x08u8)).unwrap());
+    assert!(decode_server(&f).is_err(), "reason 0x08");
+    let mut f = vec![0x01, 0x8F];
+    f.extend(postcard::to_allocvec(&(0x08u8, "x".to_string())).unwrap());
+    assert!(decode_server(&f).is_err(), "error code 0x08");
+    // The new values themselves are accepted.
+    let m = ServerMsg::MoveRejected {
+        game_id: gid,
+        ply_expected: 3,
+        reason: Reason::SERVER_BUSY,
+    };
+    assert_eq!(decode_server(&encode_server(&m).unwrap()).unwrap(), m);
+    let m = ServerMsg::Error {
+        code: ErrorCode::SERVER_BUSY,
+        msg: "x".into(),
+    };
+    assert_eq!(decode_server(&encode_server(&m).unwrap()).unwrap(), m);
+}
+
+#[test]
+fn abort_outage_is_accepted_on_game_end_and_ended_state() {
+    let gid = GameId::from("f47ac10b-58cc-4372-a567-0e02b2c3d479");
+    let m = ServerMsg::GameEnd {
+        game_id: gid.clone(),
+        result_vector: vec![pgc_protocol::RESULT_DRAW, pgc_protocol::RESULT_DRAW],
+        termination: Termination::ABORT_OUTAGE,
+        rating_delta: vec![0, 0],
+    };
+    assert_eq!(decode_server(&encode_server(&m).unwrap()).unwrap(), m);
+    let m = ServerMsg::State {
+        game_id: gid,
+        state: pgc_protocol::StateBody {
+            termination: Termination::ABORT_OUTAGE.value(),
+            result_vector: vec![1, 1],
+            ..ended_state()
+        },
+    };
+    assert_eq!(decode_server(&encode_server(&m).unwrap()).unwrap(), m);
 }

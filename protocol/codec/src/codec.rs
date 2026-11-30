@@ -36,7 +36,8 @@ use crate::event::{
 use crate::message::{
     client_code, server_code, ClientMsg, DrawOfferedPayload, ErrorPayload, GameAtPlyPayload,
     GameEndPayload, GameSeatPayload, MatchedPayload, MoveAcceptedPayload, MovePayload,
-    MoveRejectedPayload, PongPayload, SeekPayload, ServerMsg, StatePayload, TakebackOfferedPayload,
+    MoveRejectedPayload, PongPayload, SeekPayload, ServerMsg, ServiceStatusPayload, StatePayload,
+    TakebackOfferedPayload,
 };
 use crate::types::{EventType, StateBody, Status, Termination, NO_SEAT};
 
@@ -402,6 +403,17 @@ pub fn encode_server(msg: &ServerMsg) -> Result<Vec<u8>, CodecError> {
             game_id: game_id.clone(),
             seat_idx: *seat_idx,
         })?,
+        ServerMsg::ServiceStatus { paused, since_ms } => {
+            if !*paused && *since_ms != 0 {
+                return Err(CodecError::MalformedPayload(
+                    "SERVICE_STATUS: paused=false requires since_ms=0".into(),
+                ));
+            }
+            ser(&ServiceStatusPayload {
+                paused: *paused,
+                since_ms: *since_ms,
+            })?
+        }
         ServerMsg::Error { code, msg } => ser(&ErrorPayload {
             code: *code,
             msg: msg.clone(),
@@ -511,6 +523,18 @@ pub fn decode_server(frame: &[u8]) -> Result<ServerMsg, CodecError> {
             Ok(ServerMsg::DrawDeclined {
                 game_id: p.game_id,
                 seat_idx: p.seat_idx,
+            })
+        }
+        server_code::SERVICE_STATUS => {
+            let p: ServiceStatusPayload = de_exact(payload)?;
+            if !p.paused && p.since_ms != 0 {
+                return Err(CodecError::MalformedPayload(
+                    "SERVICE_STATUS: paused=false requires since_ms=0".into(),
+                ));
+            }
+            Ok(ServerMsg::ServiceStatus {
+                paused: p.paused,
+                since_ms: p.since_ms,
             })
         }
         server_code::ERROR => {

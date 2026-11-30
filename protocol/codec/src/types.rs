@@ -142,6 +142,9 @@ enum8!(
         NOT_YOUR_SEAT = 0x05,
         /// 0x06 — no such game.
         UNKNOWN_GAME = 0x06,
+        /// 0x07 (v1.4, ADR-20) — the server has no fresh proof it was serving;
+        /// the move was NOT applied.
+        SERVER_BUSY = 0x07,
     }
 );
 
@@ -169,6 +172,8 @@ enum8!(
         INSUFFICIENT = 0x09,
         /// 0x0A — timeout vs insufficient material.
         TIMEOUT_VS_INSUFFICIENT = 0x0A,
+        /// 0x0B (v1.4, ADR-20) — a long service outage voided the game.
+        ABORT_OUTAGE = 0x0B,
     }
 );
 
@@ -187,6 +192,8 @@ enum8!(
         RATE_LIMITED = 0x05,
         /// 0x06 — internal server error.
         INTERNAL = 0x06,
+        /// 0x07 (v1.4, ADR-20) — no fresh proof; the command was NOT applied.
+        SERVER_BUSY = 0x07,
     }
 );
 

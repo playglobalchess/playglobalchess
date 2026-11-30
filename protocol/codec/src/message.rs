@@ -128,6 +128,11 @@ pub enum ServerMsg {
     TakebackDeclined { game_id: GameId, seat_idx: u8 },
     /// `0x8A` (v1.3) — `game_id:str36, seat_idx:u8`.
     DrawDeclined { game_id: GameId, seat_idx: u8 },
+    /// `0x8B` (v1.4, ADR-20) — `paused:bool, since_ms:u64`. About the cluster, not
+    /// one game. `since_ms` is the last committed renewal when paused, else 0
+    /// (a decode invariant). Declared before `Error`, like every v1.x server
+    /// variant, so `Error`'s serde index moves 10 to 11 (its wire code does not).
+    ServiceStatus { paused: bool, since_ms: u64 },
     /// `0x8F` — `code:enum8, msg:str`.
     Error { code: ErrorCode, msg: String },
 }
@@ -171,6 +176,8 @@ pub mod server_code {
     pub const TAKEBACK_DECLINED: u8 = 0x89;
     /// §4A v1.3.
     pub const DRAW_DECLINED: u8 = 0x8A;
+    /// §4A v1.4 (ADR-20).
+    pub const SERVICE_STATUS: u8 = 0x8B;
     pub const ERROR: u8 = 0x8F;
 }
 
@@ -209,6 +216,7 @@ impl ServerMsg {
             ServerMsg::TakebackOffered { .. } => server_code::TAKEBACK_OFFERED,
             ServerMsg::TakebackDeclined { .. } => server_code::TAKEBACK_DECLINED,
             ServerMsg::DrawDeclined { .. } => server_code::DRAW_DECLINED,
+            ServerMsg::ServiceStatus { .. } => server_code::SERVICE_STATUS,
             ServerMsg::Error { .. } => server_code::ERROR,
         }
     }
@@ -300,6 +308,13 @@ pub(crate) struct PongPayload {
 pub(crate) struct ErrorPayload {
     pub code: ErrorCode,
     pub msg: String,
+}
+
+/// `SERVICE_STATUS` payload (§4A v1.4): `paused, since_ms`.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct ServiceStatusPayload {
+    pub paused: bool,
+    pub since_ms: u64,
 }
 
 /// `DRAW_OFFERED` payload (§4A v1.1, ADR-17): `game_id, by`.

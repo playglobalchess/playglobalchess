@@ -5,8 +5,8 @@
 | Spec ID | SPEC-S2-PROTOCOL |
 | Owner | S2 Real-time (stream lead — fill in); co-reviewed by S3 Platform + PE Platform-Eng + Architecture group |
 | Status | RATIFIED |
-| Version | 1.3 (wire) |
-| Last updated | 2026-11-10 (§4A v1.3 per ADR-19 fully folded in: codes, event types, §4A.10 status, the v1.3 STATE body, and the §5 behaviour rows now that the GS-7 server reducer implements them.) |
+| Version | 1.4 (wire) |
+| Last updated | 2026-11-30 (§4A v1.4 per ADR-20: the wire tables are folded in with the codec; the §5 behaviour rows and the amended client rule follow with the server and web changes, see PROTOCOL-V1.4-OUTAGE.md §8.) |
 | Implements (master IDs) | X-2, X-13, ADR-10, NFR-5, NFR-7, NFR-10; MASTER §VIII (VIII.1–VIII.4), §IX.1 |
 | Depends on | SPEC-S1-ENGINE-CORE (G-A, GREEN) — the server validates intents via the engine |
 | Gates it feeds | **G-D** (API/protocol contract frozen v1). Per owner decision Q-P1=(b), G-D is green only when **this spec AND `PE/API-CONTRACT.md` (REST surface, X-13) are frozen together** — this is the realtime half of the v1 surface, not the whole gate. |
@@ -85,6 +85,7 @@ This spec covers exactly **three artifacts**, matching the `protocol/` folder's 
 | `0x88` | S | TAKEBACK_OFFERED | `game_id, seat_idx: u8, at_ply: u32` (v1.3, ADR-19) |
 | `0x89` | S | TAKEBACK_DECLINED | `game_id, seat_idx: u8` (v1.3) |
 | `0x8A` | S | DRAW_DECLINED | `game_id, seat_idx: u8` (v1.3) |
+| `0x8B` | S | SERVICE_STATUS | `paused: bool, since_ms: u64` (v1.4, ADR-20: cluster-wide pause notice) |
 | `0x8F` | S | ERROR | `code: enum, msg: str` |
 
 **Payload encoding — DECIDED (ADR-14).** One schema-defined binary codec in the shared Rust core (`protocol/codec`), bound into every client and the Go server. Payloads are **postcard**-encoded; the two header bytes are written raw (§4A.1). The concrete byte rules are in §4A.
@@ -194,10 +195,10 @@ Client→server `0x01–0x7F`; server→client `0x80–0xFF` (high bit = directi
 | 0x09 | C | PING | | 0x88 | S | TAKEBACK_OFFERED |
 | 0x0A | C | RESYNC | | 0x89 | S | TAKEBACK_DECLINED |
 | 0x0B | C | TAKEBACK_ACCEPT | | 0x8A | S | DRAW_DECLINED |
-| 0x0C | C | TAKEBACK_DECLINE | | | | |
+| 0x0C | C | TAKEBACK_DECLINE | | 0x8B | S | SERVICE_STATUS |
 | 0x0D | C | DECLINE_DRAW | | | | |
 
-v1.1 (ADR-17) added `0x0A RESYNC` and `0x87 DRAW_OFFERED`; v1.3 (ADR-19) added `0x0B–0x0D` and `0x88–0x8A`. All in reserved slots; no existing code moved. In v1.3 `0x07 TAKEBACK` means "request" only.
+v1.1 (ADR-17) added `0x0A RESYNC` and `0x87 DRAW_OFFERED`; v1.3 (ADR-19) added `0x0B–0x0D` and `0x88–0x8A`; v1.4 (ADR-20) added `0x8B`. All in reserved slots; no existing code moved. In v1.3 `0x07 TAKEBACK` means "request" only.
 
 ### 4A.3 Payload field layouts (field order fixed)
 `game_id` = `str36` (UUID text); `uci` = `str5` max; `token` = `str` (≤ 4096); `time_control` = `str` id (Q-A4); `fen` = `str` (≤ 90).
@@ -218,16 +219,22 @@ PONG           t:u64, server_t:u64
 DRAW_OFFERED   game_id:str36, by:u8
 TAKEBACK_OFFERED   game_id:str36, seat_idx:u8, at_ply:u32
 TAKEBACK_DECLINED/DRAW_DECLINED   game_id:str36, seat_idx:u8
+SERVICE_STATUS   paused:bool, since_ms:u64   (v1.4)
 ERROR          code:enum8(§4A.7), msg:str
 ```
 `MOVE_ACCEPTED.uci` (v1.2, ADR-18) is the move just applied, in the same position as in the `MovePlayed` event body; the server sends it to BOTH seats for every accepted move (and then `GAME_END` if that move ended the game). On a duplicate `MOVE` it echoes the persisted move's `uci`. `RESYNC` shares the bare `game_id` payload with the ending commands.
 `result_vector` entry: `0=loss, 1=draw, 2=win` (per seat_idx). `rating_delta` is `i16` signed.
+`SERVICE_STATUS` (v1.4, ADR-20) carries no `game_id`. `paused` is one byte, `0x00` or `0x01`. `since_ms` is the epoch millisecond of the last committed renewal when `paused` is true and `0` when it is false; `paused == false` with a non-zero `since_ms` is malformed on encode and decode.
 
 ### 4A.4 `reason` enum (MOVE_REJECTED) — u8, frozen
-| 0x00 OK-unused | 0x01 ILLEGAL | 0x02 STALE_PLY | 0x03 GAME_OVER | 0x04 NOT_YOUR_TURN | 0x05 NOT_YOUR_SEAT | 0x06 UNKNOWN_GAME |
+| 0x00 OK-unused | 0x01 ILLEGAL | 0x02 STALE_PLY | 0x03 GAME_OVER | 0x04 NOT_YOUR_TURN | 0x05 NOT_YOUR_SEAT | 0x06 UNKNOWN_GAME | 0x07 SERVER_BUSY (v1.4) |
+
+`SERVER_BUSY` (v1.4, ADR-20): the server has no fresh proof that the cluster was serving, so the command was not applied and nothing was written.
 
 ### 4A.5 `termination` enum (GAME_END) — u8, frozen
-| 0x01 MATE | 0x02 RESIGN | 0x03 FLAG(timeout) | 0x04 ABORT | 0x05 DRAW_AGREE | 0x06 STALEMATE | 0x07 REPETITION | 0x08 FIFTYMOVE | 0x09 INSUFFICIENT | 0x0A TIMEOUT_VS_INSUFFICIENT |
+| 0x01 MATE | 0x02 RESIGN | 0x03 FLAG(timeout) | 0x04 ABORT | 0x05 DRAW_AGREE | 0x06 STALEMATE | 0x07 REPETITION | 0x08 FIFTYMOVE | 0x09 INSUFFICIENT | 0x0A TIMEOUT_VS_INSUFFICIENT | 0x0B ABORT_OUTAGE (v1.4) |
+
+`ABORT_OUTAGE` (v1.4, ADR-20): a long service outage voided the game; the result vector is all draws and the game is unrated. It is valid in `GAME_END`, in an ended `STATE`, and in the persisted `GameEnded` event.
 
 (Matches `Game.termination` enum in SPEC-S3-DATA-MODEL §3.4.)
 
@@ -264,7 +271,7 @@ running_seat:u8, server_t:u64
 `STATE` is built **per recipient** (`you_seat` differs per connection). An old (v1.2) client cannot decode this body, so v1.3 server and clients ship together.
 
 ### 4A.7 `error code` enum (ERROR) — u8, frozen
-| 0x01 UNSUPPORTED_VERSION | 0x02 PROTOCOL_VIOLATION | 0x03 UNKNOWN_GAME | 0x04 UNAUTHENTICATED | 0x05 RATE_LIMITED | 0x06 INTERNAL |
+| 0x01 UNSUPPORTED_VERSION | 0x02 PROTOCOL_VIOLATION | 0x03 UNKNOWN_GAME | 0x04 UNAUTHENTICATED | 0x05 RATE_LIMITED | 0x06 INTERNAL | 0x07 SERVER_BUSY (v1.4) |
 
 ### 4A.8 Event-store envelope & body layout (persisted, §3.2)
 Events are persisted via the **same codec** (one encoder for wire + store). Envelope:
@@ -380,6 +387,7 @@ Owner directive (2026-10-12): **correctness and highest quality over speed.** Th
 | 1.2 | 2026-10-16 | `MOVE_ACCEPTED` gains `uci` and goes to both seats (mutates a frozen frame) | ADR-18; slice `PROTOCOL-V1.2-MOVEACCEPTED-UCI.md`, merged #61 |
 | text | 2026-11-09 | v1.1/v1.2 folded into this document; §4A physical encoding corrected to postcard; stale Q-P2/ADR-14 PROPOSED text removed (#106). No wire change. | none (doc correction) |
 | 1.3 | 2026-11-10 | Takeback accept/decline, draw decline, five new events, §4A.10 status, v1.3 STATE body (mutates `0x81` and `0x84`), duplicate-MOVE rule with recurring plies, two client rules. Wire and tables folded in with the codec (#161); §5 rows with the GS-7 reducer. | ADR-19; slice `PROTOCOL-V1.3-TAKEBACK-DRAW-STATE.md` |
+| 1.4 | 2026-11-30 | `S SERVICE_STATUS 0x8B`, `reason` and `error code` `0x07 SERVER_BUSY`, `termination` `0x0B ABORT_OUTAGE` (additive; `Error`'s serde variant index moves 10 to 11, its wire code does not). Wire and tables folded in with the codec; the §5 rows and the MOVE-resend exemption follow with the server and web changes. | ADR-20; slice `PROTOCOL-V1.4-OUTAGE.md` |
 
 The major `ver` byte stays `0x01` for v1.x. Version numbers here are document versions of the v1 wire.
 

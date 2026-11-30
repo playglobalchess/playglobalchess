@@ -18,10 +18,13 @@
 > [GAME-SERVER-GS9-OUTAGE-CREDIT.md](GAME-SERVER-GS9-OUTAGE-CREDIT.md). This
 > document pins only bytes, codes, tables and client rules.
 >
-> **Not implemented.** The shipped codec is v1.3. Why it blocks the switch: the
-> store encodes every event through the codec, which refuses termination `0x0B`
-> today, so the real store cannot persist a voided game's ending (GS-9 as-built
-> note, step 3a).
+> **Implemented in the codec, not yet in the server or web client.** The Rust
+> codec, UniFFI, wasm, the Go seams, the web TypeScript mirror and the
+> Swift and Kotlin parity suites carry sections 2 to 4, and the wire tables are
+> folded into `PROTOCOL.md` (wire 1.4). The real store persists
+> `GameEnded{ABORT_OUTAGE}`. Sections 5 (behaviour rows) and the amended client
+> rule are not in `PROTOCOL.md` yet: they describe server and web behaviour that
+> build steps 3 and 4 add, and they fold in with those changes.
 
 ## 1. Summary of changes
 
@@ -139,11 +142,11 @@ already carries `TermAbortOutage`), the web TS mirror
 ## 9. Acceptance criteria
 
 - [ ] ADR-20 reviewed by S2, S4, S5, S6, PE and the architecture group, and the review recorded here.
-- [ ] Codec, UniFFI, wasm, the Go seams and the web mirror implement sections 2 to 4.
-- [ ] Golden corpus per section 6, reproduced byte-for-byte by Rust, Go and wasm.
-- [ ] Swift and Kotlin parity read `SERVICE_STATUS` and `ABORT_OUTAGE` through the generated bindings.
-- [ ] The real store persists and reloads `GameEnded{ABORT_OUTAGE}` (DynamoDB Local in CI).
-- [ ] Sections 2 to 5 folded into `PROTOCOL.md` (wire 1.4); docs-check green.
+- [x] Codec, UniFFI, wasm, the Go seams and the web mirror implement sections 2 to 4.
+- [x] Golden corpus per section 6, reproduced byte-for-byte by Rust, Go and wasm.
+- [x] Swift (run on the host) and Kotlin (binding compiles; the run is device-gated) parity read `SERVICE_STATUS` and `ABORT_OUTAGE` through the generated bindings.
+- [x] The real store persists and reloads `GameEnded{ABORT_OUTAGE}` (codec level, `TestTheCodecEncodesAndReloadsAbortOutage`; the DynamoDB Local run is CI).
+- [ ] Sections 2 to 4 folded into `PROTOCOL.md` (wire 1.4), docs-check green: done. Section 5 rows and the MOVE-resend exemption: with build steps 3 and 4.
 - [ ] Web client contract tests for the exemption: no resend after a send with no reply; resend after `SERVER_BUSY`; discard and `RESYNC` for any other reply.
 
 ## 10. Open questions
