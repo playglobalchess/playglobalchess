@@ -217,18 +217,14 @@ func (s *Server) deliverMatched(ctx context.Context, _ Conn, _ *connState, match
 		// this node (bad time-control id, fold failure). Fail LOUDLY to each
 		// connected player rather than leaving both hanging with no MATCHED.
 		for _, uid := range match.Players {
-			if cc, present := s.userConn(uid); present {
-				s.send(ctx, cc, errorMsg(codec.ECInternal, "could not start game"))
-			}
+			s.sendUser(ctx, uid, errorMsg(codec.ECInternal, "could not start game"))
 		}
 		return
 	}
 	snap, err := sess.StateSnapshot(ctx)
 	if err != nil {
 		for _, uid := range match.Players {
-			if cc, present := s.userConn(uid); present {
-				s.send(ctx, cc, errorMsg(codec.ECInternal, "could not read game state"))
-			}
+			s.sendUser(ctx, uid, errorMsg(codec.ECInternal, "could not read game state"))
 		}
 		return
 	}
@@ -237,17 +233,17 @@ func (s *Server) deliverMatched(ctx context.Context, _ Conn, _ *connState, match
 	s.registerJoin(match.GameID)
 	// Deliver MATCHED to each seat whose player's connection is on this node.
 	for seat, uid := range match.Players {
-		cc, present := s.userConn(uid)
-		if !present {
-			continue // that player is not connected to this node (will STATE-resync on reconnect).
+		// Every connection of that player gets the game (Q-MM8). One that is not on
+		// this node will STATE-resync on reconnect.
+		for _, cc := range s.userConnsOf(uid) {
+			// Bind the seat to that connection; this also closes the join
+			// signal (markJoinedLocked), so the timer knows a seat really joined.
+			s.bindSeatForUser(cc, uid, match.GameID, seat)
+			s.send(ctx, cc, codec.ServerMsg{Type: codec.SMMatched, Matched: &codec.MatchedPayload{
+				GameID: match.GameID, SeatIdx: seat, Opponent: opponentUser(match, seat),
+				StartState: snapshotToStateBody(snap, seat),
+			}})
 		}
-		// Bind the seat to that player's connection; this also closes the join
-		// signal (markJoinedLocked), so the timer knows a seat really joined.
-		s.bindSeatForUser(cc, uid, match.GameID, seat)
-		s.send(ctx, cc, codec.ServerMsg{Type: codec.SMMatched, Matched: &codec.MatchedPayload{
-			GameID: match.GameID, SeatIdx: seat, Opponent: opponentUser(match, seat),
-			StartState: snapshotToStateBody(snap, seat),
-		}})
 	}
 	s.armJoinTimeout(match.GameID)
 }
@@ -459,14 +455,6 @@ func (s *Server) registerJoin(gameID string) {
 	}
 }
 
-// userConn returns the user's current connection, if any.
-func (s *Server) userConn(uid string) (Conn, bool) {
-	s.userMu.Lock()
-	defer s.userMu.Unlock()
-	c, ok := s.userConns[uid]
-	return c, ok
-}
-
 // bindSeatForUser records (gameID,seat)->conn and the userID->game index for a
 // seat, independent of a specific connState (used by MATCHED delivery, which may
 // bind the OTHER player's connection whose handler is elsewhere). The owning
@@ -613,9 +601,7 @@ func (s *Server) handleMove(ctx context.Context, c Conn, st *connState, p *codec
 			// move (a duplicate, in a narrow race with the normal path, is a
 			// no-op for the client), then broadcast GAME_END to both seats once
 			// and drop the game.
-			if cc, present := s.connFor(p.GameID, 1-seat); present {
-				s.send(ctx, cc, acc)
-			}
+			s.sendSeat(ctx, p.GameID, 1-seat, acc)
 			if s.broadcastGameEnd(p.GameID) == endNotSent {
 				// A read failed: nothing went out and the claim was released (#88).
 				// The sender must still learn the result. Not on endHeld (the
@@ -634,9 +620,7 @@ func (s *Server) handleMove(ctx context.Context, c Conn, st *connState, p *codec
 			GameID: p.GameID, Ply: out.Ply, UCI: out.UCI, ClockAfterMs: out.ClockAfterMs,
 		}}
 		for seat := uint8(0); seat < 2; seat++ {
-			if cc, present := s.connFor(p.GameID, seat); present {
-				s.send(ctx, cc, acc)
-			}
+			s.sendSeat(ctx, p.GameID, seat, acc)
 		}
 		// The move and its GameEnded were one batch; announce the end.
 		if out.EndedGame {
@@ -722,9 +706,7 @@ func (s *Server) handleEnding(ctx context.Context, c Conn, gameID string, kind e
 	}
 	other := uint8(1) - seat
 	toOther := func(msg codec.ServerMsg) {
-		if cc, present := s.connFor(gameID, other); present {
-			s.send(ctx, cc, msg)
-		}
+		s.sendSeat(ctx, gameID, other, msg)
 	}
 	switch effect {
 	case game.EffectDrawOffered:
@@ -779,11 +761,9 @@ func (s *Server) handleResync(ctx context.Context, c Conn, st *connState, gameID
 // you_seat), so each seat gets its own body.
 func (s *Server) broadcastState(ctx context.Context, gameID string, snap session.Snapshot) {
 	for seat := uint8(0); seat < 2; seat++ {
-		if cc, present := s.connFor(gameID, seat); present {
-			s.send(ctx, cc, codec.ServerMsg{Type: codec.SMState, State: &codec.StatePayload{
-				GameID: gameID, State: snapshotToStateBody(snap, seat),
-			}})
-		}
+		s.sendSeat(ctx, gameID, seat, codec.ServerMsg{Type: codec.SMState, State: &codec.StatePayload{
+			GameID: gameID, State: snapshotToStateBody(snap, seat),
+		}})
 	}
 }
 
@@ -847,7 +827,7 @@ func (s *Server) broadcastGameEnd(gameID string) endOutcome {
 	_, indexed := s.indexStore()
 	var delivered []string
 	for seat := uint8(0); seat < 2; seat++ {
-		if cc, present := s.connFor(gameID, seat); present && s.send(ctx, cc, msg) {
+		if s.sendSeat(ctx, gameID, seat, msg) {
 			if uid := users[seat]; uid != "" {
 				delivered = append(delivered, uid)
 			}

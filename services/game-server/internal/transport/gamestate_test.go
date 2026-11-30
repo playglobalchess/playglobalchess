@@ -26,25 +26,25 @@ func TestUnbindAllClearsOnlyThisUsersSeats(t *testing.T) {
 	s.bindSeatForUser(other, "opp", "mine1", 1)
 	s.bindSeatForUser(mine, "me", "mine2", 1)
 	s.userMu.Lock()
-	s.userConns["me"] = mine
+	s.userConns["me"] = []Conn{mine}
 	s.userMu.Unlock()
 
 	s.unbindAll(&connState{userID: "me"}, mine)
 
 	for _, gs := range []gameSeAT{{"mine1", 0}, {"mine2", 1}} {
-		if _, ok := s.connFor(gs.gameID, gs.seat); ok {
+		if len(s.connsFor(gs.gameID, gs.seat)) != 0 {
 			t.Fatalf("%v still bound after its connection left", gs)
 		}
 	}
-	if c, ok := s.connFor("mine1", 1); !ok || c != other {
+	if cs := s.connsFor("mine1", 1); len(cs) != 1 || cs[0] != other {
 		t.Fatal("the opponent's seat in the same game was cleared")
 	}
 	for i := 0; i < 50; i++ {
-		if _, ok := s.connFor(fmt.Sprintf("g%d", i), 0); !ok {
+		if len(s.connsFor(fmt.Sprintf("g%d", i), 0)) == 0 {
 			t.Fatalf("unrelated game g%d lost its binding", i)
 		}
 	}
-	if _, ok := s.userConn("me"); ok {
+	if len(s.userConnsOf("me")) != 0 {
 		t.Fatal("userConns kept the departed connection")
 	}
 	s.userMu.Lock()
@@ -65,7 +65,7 @@ func TestUnbindAllKeepsAReboundSeat(t *testing.T) {
 	s.bindSeatForUser(oldC, "me", "g", 0)
 	s.bindSeatForUser(newC, "me", "g", 0)
 	s.unbindAll(&connState{userID: "me"}, oldC)
-	if c, ok := s.connFor("g", 0); !ok || c != newC {
+	if cs := s.connsFor("g", 0); len(cs) != 1 || cs[0] != newC {
 		t.Fatal("the old connection's teardown cleared the rebound seat")
 	}
 }
@@ -122,7 +122,7 @@ func BenchmarkMoveLookup(b *testing.B) {
 				if _, ok := s.seatOf(c, "hot"); !ok {
 					b.Fatal("not seated")
 				}
-				s.connFor("hot", 0)
+				s.connsFor("hot", 0)
 				s.seatUsers("hot")
 			}
 		})
@@ -162,7 +162,7 @@ func TestBindDropClaimUnbindRace(t *testing.T) {
 		run(func() { s.claimGameEnd(gid); s.releaseGameEnd(gid) })
 		run(func() { s.unbindAll(st1, c1) })
 		run(func() { s.unbindAll(st2, c2) })
-		run(func() { s.seatOf(c1, gid); s.connFor(gid, 1); s.seatUsers(gid) })
+		run(func() { s.seatOf(c1, gid); s.connsFor(gid, 1); s.seatUsers(gid) })
 		wg.Wait()
 		s.dropGame(gid)
 		if s.gt.tracked(gid) {

@@ -863,7 +863,7 @@ func TestMoveChargedToFrameReceiptTime(t *testing.T) {
 		user = "bob"
 	}
 	h.srv.userMu.Lock()
-	bound := h.srv.userConns[user]
+	bound := h.srv.userConns[user][0]
 	h.srv.userMu.Unlock()
 	st := &connState{userID: user, recvAt: h.clk.now().Add(-19 * time.Second)}
 	if !h.srv.handleMove(ctx, bound, st, &codec.MovePayload{GameID: gameID, PlyExpected: 3, UCI: "g1f3"}) {
