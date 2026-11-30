@@ -7,9 +7,14 @@
 // token verbatim as the user id. A production node wires RedisPool + the
 // durable event store + a real authenticator.
 //
+// With -dynamodb it uses the real DynamoDB event store on a local DynamoDB
+// (DynamoDB Local) instead of MemStore, creating the tables if they are
+// missing, so a restart over the same endpoint keeps every game (the GS-8
+// stage 1 restart check). The matchmaking pool stays in memory.
+//
 // Usage:
 //
-//	e2e-server -addr 127.0.0.1:7733 -path /ws
+//	e2e-server -addr 127.0.0.1:7733 -path /ws [-dynamodb http://127.0.0.1:8000]
 //
 // Prints "listening <addr><path>" once ready (the harness waits for this line),
 // then blocks until killed.
@@ -25,22 +30,35 @@ import (
 	"os"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/engine"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/game"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/matchmaking"
+	ddbstore "github.com/playglobalchess/playglobalchess/services/game-server/internal/store"
 	"github.com/playglobalchess/playglobalchess/services/game-server/internal/transport"
 )
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:7733", "loopback host:port to listen on")
 	path := flag.String("path", "/ws", "WebSocket path")
+	dynamo := flag.String("dynamodb", "", "local DynamoDB endpoint for a durable store (empty: MemStore)")
 	flag.Parse()
 
 	oracle, err := engine.New()
 	if err != nil {
 		log.Fatalf("e2e-server: engine.New: %v", err)
 	}
-	store := game.NewMemStore()
+	var store game.EventStore = game.NewMemStore()
+	if *dynamo != "" {
+		st, err := localDynamo(*dynamo)
+		if err != nil {
+			log.Fatalf("e2e-server: dynamodb %s: %v", *dynamo, err)
+		}
+		store = st
+	}
 	pool := matchmaking.NewMemoryPool()
 	mm := matchmaking.New(pool, store, nil)
 	// The live-game index (GS-8 §4.3): the same config for the opening write and
@@ -87,4 +105,26 @@ func main() {
 	if err := httpSrv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatalf("e2e-server: serve: %v", err)
 	}
+}
+
+// localDynamo opens the DynamoDB event store on a local endpoint, creating its
+// tables first. DynamoDB Local accepts any credentials.
+func localDynamo(endpoint string) (*ddbstore.Store, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cfg, err := config.LoadDefaultConfig(ctx,
+		config.WithRegion("us-east-1"),
+		config.WithCredentialsProvider(aws.CredentialsProviderFunc(
+			func(context.Context) (aws.Credentials, error) {
+				return aws.Credentials{AccessKeyID: "local", SecretAccessKey: "local"}, nil
+			})),
+	)
+	if err != nil {
+		return nil, err
+	}
+	db := dynamodb.NewFromConfig(cfg, func(o *dynamodb.Options) { o.BaseEndpoint = aws.String(endpoint) })
+	if err := ddbstore.EnsureTables(ctx, db); err != nil {
+		return nil, err
+	}
+	return ddbstore.New(ctx, db)
 }
