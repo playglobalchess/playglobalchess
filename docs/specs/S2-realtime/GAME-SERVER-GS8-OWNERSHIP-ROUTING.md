@@ -462,8 +462,10 @@ The harness needs fake membership and partition injection first (plan step 3).
 - **D4. DECIDED.** Direct gRPC streams between nodes, for remote seats only.
   Recorded in MASTER-PLAN ADR-21, which says what it does not decide.
 - **D5. DECIDED.** Deploy as an explicit hand-off (§6.4), not as a node loss.
-  A node loss costs the 6 s membership TTL, the 2 s poll and the adoption, and
-  at 200k live games every deploy would look like a crash.
+  A node loss costs up to the 6 s membership TTL, plus the 2 s poll, plus the
+  5 to 10 s sweep of the owner index (§6.4), plus the adoption itself: about 18 s
+  before adoption starts. At 200k live games every deploy would look like a
+  crash. These timings are proposals, not measurements (G-E).
 
 These are the owner's decisions. Review by other streams is not recorded.
 
