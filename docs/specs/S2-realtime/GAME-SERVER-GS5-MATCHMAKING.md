@@ -224,6 +224,9 @@ yet; a distinct code belongs to the protocol bump (#130).
 - Still atomic, and unchanged: no game seats one user twice (#227; `sameUser`,
   `matchmaking/matchmaking.go:137`, and the memory pool).
 
+**Rated and second connections.** Same rule for rated and unrated (Q-MM7). A SEEK
+is judged per user, never per connection; connection fan-out is Q-MM8.
+
 **Scope.** Live (clocked, real-time) formats only. Daily play and simuls need many
 concurrent games per user and are out of scope until built (#178).
 
@@ -349,13 +352,17 @@ pool and on Redis (CI). (6) No game seats one user twice with both seeks live.
   than two silently-consumed seekers with no game. The lingering Redis seeks
   self-expire via TTL. Flagged for review because it is the one ordering choice
   with a durability consequence.
-- **Q-MM7 — rated seeks and the engaged window (#105).** §3.5 follows Lichess, so
-  a user can hold a second live game while the opponent in the first is thinking
-  for more than 15 s. Rated play is off (#179). **Open, owner:** before rated play
-  is enabled (gate G-B), keep this rule or refuse a rated SEEK while the user has
-  any live game. Not decided here.
-- **Q-MM8 — a second connection for the same user (#105).** `userConns` is
-  overwritten without notice, so the older connection stops receiving MATCHED.
-  **Open, owner:** close the older connection with a reason (deterministic, one
-  tab), or fan frames out to every connection of the user (Lichess allows several
-  tabs). Not decided here, not changed by §3.5.
+- **Q-MM7 — rated seeks and the engaged window (#105). DECIDED (owner,
+  2026-11-30): same rule for rated and unrated.** Lichess has no rated branch
+  (`Setup.hook`, `boardApiHook`). Revisit at gate G-B, when the anti-cheat design
+  can say whether simultaneous games need the stricter rule (refuse any SEEK while
+  the user has any live game). The change is one extra condition in the §3.5
+  check. Rated play is off (#179), so nothing ships on this rule before then.
+- **Q-MM8 — a second connection for the same user (#105). DECIDED (owner,
+  2026-11-30): fan frames out to every connection of the user, as Lichess does
+  (`LobbySocket` `JoinSeek` -> `tellLobbyUsers`), in its own PR after the #105
+  build.** Closing the older connection is rejected: the web client reconnects
+  after any server close except UNSUPPORTED_VERSION (`GameSocket.ts` `onclose`,
+  `scheduleReconnect`), so two tabs would close each other in turn. Until the
+  fan-out PR, behaviour is unchanged: the newest connection wins `userConns`, and
+  the older stays connected but receives no frames for new games.
