@@ -149,6 +149,13 @@ func (s *Server) AdoptLive(ctx context.Context, concurrency int) (adopted, skipp
 			wg.Add(1)
 			go func(id string) {
 				defer func() { <-sem; wg.Done() }()
+				// A rebuilt voided game is ended inside startGame: pace those writes.
+				if !s.sweepToken(ctx, nil) {
+					mu.Lock()
+					retry = append(retry, id)
+					mu.Unlock()
+					return
+				}
 				_, err := s.startGame(ctx, id, "", nil)
 				mu.Lock()
 				defer mu.Unlock()

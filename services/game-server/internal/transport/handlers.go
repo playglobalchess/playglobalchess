@@ -427,7 +427,17 @@ func (s *Server) armFlagTicker(gameID string) {
 				if !retryAt.IsZero() && time.Now().Before(retryAt) {
 					continue
 				}
+				// Bounded wake (GS-9 section 6): a random delay first, so one
+				// restoration does not wake every game at once, then a slot when
+				// the check may write an outage abort. An interrupted wait goes
+				// back to the top, which sees the shutdown or the closed session.
+				if !s.wakeDelay(sess.Closed()) {
+					continue
+				}
 				_ = s.ensureClock(sess, gameID) // a failure is retried by the loop top
+				if !s.sweepToken(s.reg.rootCtx, sess.Closed()) {
+					continue
+				}
 			case <-t.C:
 			}
 			if _, ok := s.reg.Get(gameID); !ok {

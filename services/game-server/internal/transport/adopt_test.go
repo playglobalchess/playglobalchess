@@ -30,6 +30,7 @@ func restartedNode(t *testing.T, h *harness, later time.Duration) *Server {
 	clk := &fakeClock{t: h.clk.now().Add(later)}
 	reg.now, srv.now = clk.now, clk.now
 	srv.flagInterval = 10 * time.Millisecond
+	srv.noWakeJitter = true
 	if err := srv.SetIndex(game.IndexConfig{Shards: 4, NodeID: "node-a", Incarnation: "inc-2", RecentTTL: 10 * 365 * 24 * time.Hour}); err != nil {
 		t.Fatal(err)
 	}
