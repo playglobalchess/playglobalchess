@@ -984,12 +984,13 @@ ADR-12 names gRPC for the Go-to-Rust engine boundary only. ADR-15 rejects a netw
 hop on the move path for the codec and the engine. This hop is a different one, and
 it needed its own decision.
 
-**Decision.** Nodes connect to each other with direct, mutually authenticated gRPC
+**Decision.** Nodes connect to each other with direct, mutually authenticated (mechanism chosen at build) gRPC
 streams, used only for remote seats: `Attach` and `Detach`, frames pushed from the
 owner to a seat's edge, and the edge's commands forwarded to the owner. Each
 stream is keepalive-checked and has a bounded queue, so a slow peer never blocks a
 session actor. The proposed budget is p99 under 5 ms for one traversal of
-the link, so a remote move spends up to 10 ms of the 150 ms p99 ack budget. G-E
+the link, so a remote move spends up to 10 ms of the 150 ms p99 ack budget
+(a sum of budgets, not a measured p99). G-E
 measures it, same-zone and cross-zone separately.
 
 **Alternatives.** A broker between nodes: one more hop and one more failure point on

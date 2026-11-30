@@ -378,7 +378,7 @@ suspect gap.
    When adoption completes, the next renewal sets `Ready = true`, publishes the
    proof, and then closes `Restored()` (section 7 gives the order). An adoption
    that runs longer than T aborts every live game, like any gap. This supersedes
-   the `OwnerClaimed.gap_ms` credit of GS-8 (§6.4, line 353) for stage 1; stage 2
+   the `OwnerClaimed.gap_ms` credit of GS-8 (§6.4) for stage 1; stage 2
    must scope it by owner (section 12).
 
 **First deploy of this build.** Live games exist and no lease does. The

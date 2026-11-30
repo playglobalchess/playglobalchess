@@ -32,7 +32,8 @@ another draft", five blockers, answered in §9). v0.2 had a second (verdict
 §12). Review is capped at two rounds. The owner approved D1 and Q1 as
 recommended on 2026-11-27: ADR-16 is amended for the index tables, and stage 1
 ships only while rated play is off until #207's credit lands. Stage 2 (§6) and
-its decisions D2 to D5 stay open.
+its decisions D2 to D5 were decided by the owner on 2026-12-01 (§8). Stage 2 is
+not built; when it is built waits on the first-beta shape.
 
 ## 1. Scope
 
@@ -272,9 +273,10 @@ Local, and both clients get the game back and play on. Stage 1 ships only while
 rated play is off (Q1). It closes the
 restart half of #98 only; #98 and #173 close when stage 2's #203 phase passes.
 
-## 6. Stage 2 — more than one node (designed now, decided later)
+## 6. Stage 2 — more than one node (designed and decided, not built)
 
-This stage is not built until stage 1 ships and the owner answers D2 to D5.
+The owner decided D2 to D5 on 2026-12-01 (§8). This stage is built only after
+stage 1 ships and the owner decides whether the first beta needs it.
 It is written here so stage 1 does not close any door.
 
 ### 6.1 Ownership and the claim event
@@ -343,8 +345,10 @@ one hot item. The claim gives the same fence through the seq condition for free.
 
 - **Detection** polls membership every 2 s. Keyspace events are not used.
 - **Who adopts.** The successor is the live node with the highest rendezvous
-  hash of `(game_id, node_id)`. `live_games` has a GSI on `owner_node`, which
-  stage 1 writes at the opening and each claim updates; the sweep tolerates its
+  hash of `(game_id, node_id)`. `live_games` gets a GSI on `owner_node`, new in
+  stage 2 (stage 1 stores `owner_node` as a plain attribute,
+  `store/index.go:23`, and has no GSI; the table change needs IaC, #228). Stage 1
+  already writes the attribute at the opening and each claim updates it; the sweep tolerates its
   eventual consistency by repeating until the departed node has no entries. On a
   membership change each node sweeps the
   GSI for the departed node, every 5 to 10 s while any remain. This replaces
@@ -360,17 +364,34 @@ one hot item. The claim gives the same fence through the seq condition for free.
   100 ms node-skew bound applies and is tested.
 - **Failover target (set by the owner, 2026-12-01).** MASTER-PLAN IX.1 had no
   failover-time number, and NFR-7's 15 min RTO is for disaster recovery. The
-  target is p99 20 s from node death to the game accepting commands. The
-  design as written takes up to about 18 s before adoption starts (6 s TTL, 2 s
-  poll, 5 to 10 s sweep) plus the adoption itself, so it is at the edge of that
-  target and G-E may need to shorten the sweep or the TTL. The shortest
-  first-move timeout is 15 s (`clock/clock.go:142-160`), so a game with no
-  move yet can reach it during a failover, which is what the claim's `gap_ms`
-  credit (§6.7) covers. §6.3's observer rule ("the owner has been absent for
-  at least one TTL") is ambiguous: if absence counts from the key's expiry, it
-  adds another 6 s (about 24 s before adoption starts) and the design misses
-  the target. Stage 2 must define absence before it is built. Architecture-group
-  ratification of the number is not recorded.
+  target is p99 20 s from the owner's death to the successor accepting commands
+  for the game: the claim committed and STATE pushed to every seat attached at
+  that moment. It is a server-side number. A seat whose edge was the dead node
+  (1/N of seats) must also reconnect, and that client time is not in the 20 s.
+  - **Absence (§6.3), defined.** "The owner has been absent for at least one
+    TTL" means no `node/{id}` key has been seen since the last refresh the
+    observer saw, which is the moment the key expires. It adds no TTL after
+    expiry. This is a liveness rule only; safety still comes from the claim's
+    seq condition, so a premature takeover costs a retry, not a fork.
+  - **Arithmetic, owner dies just after a refresh.** The key expires 4 to 6 s
+    after death; the 2 s poll detects it by 8 s; the first sweep runs at
+    detection, and a game missed through index lag is found on the next sweep,
+    5 to 10 s later, so by 18 s. Adoption (load, fold, claim, STATE) must then
+    finish within the remaining 2 s at p99, and in under 12 s for a game the
+    first sweep finds.
+  - **Mass adoption is the risk.** A dead node can hold tens of thousands of
+    games. The adoption rate, adoption pool width and the claim dwell (a
+    successor that dies inside the dwell holds its games for the dwell) are
+    stage 2 build parameters, and each is set so the p99 above holds. If G-E
+    shows it cannot hold, the sweep interval or the TTL is shortened, or the
+    owner revisits the target. None of these is measured.
+  - **First-move timeout.** The shortest is 15 s (`clock/clock.go:149`, games
+    under 30 s estimated), and a 20 s bullet game's limit equals the target. A
+    game with no move yet can therefore reach it during failover. GS-9's
+    service-record gaps, which supersede `OwnerClaimed.gap_ms` (GS-9 §4,
+    "Incarnation"), credit that time; GS-9 also aborts every game in an
+    adoption longer than T (2 min). Stage 2 must scope those gaps by owner
+    (GS-9 section 12).
 - **Deploy drain (D5).** The owner stops accepting commands (`NOT_OWNER`),
   flushes, the successor claims at the quiesced head, and the draining node
   leaves membership so it is never "alive but not running". If the successor
@@ -393,12 +414,16 @@ one hot item. The claim gives the same fence through the seq condition for free.
   edge to owner transit, so remote seats are not charged the hop (NFR-1's 50 ms
   clock drift). The proposed budget is p99 under 5 ms for one traversal of the
   link (edge to owner, or owner to edge), so a remote move spends up to 10 ms of
-  the 150 ms p99 ack budget (MASTER-PLAN IX.1). It is a proposal with no
-  measurement behind it. Nodes in different availability zones can exceed it,
-  because AWS documents single-digit-millisecond latency between zones, so G-E
-  measures same-zone and cross-zone placement separately.
+  the 150 ms p99 ack budget (MASTER-PLAN IX.1). The 10 ms is a sum of two
+  budgets, not a measured p99. The edge-to-owner transit estimate used to stamp
+  receipt time gets its own error bound in the stage 2 build, inside NFR-1's
+  50 ms drift. It is a proposal with no
+  measurement behind it. If nodes span data centres (availability zones),
+  latency between them can be single-digit milliseconds, which can exceed it, so
+  G-E measures same-zone and cross-zone placement separately.
 - **Peer streams.** (N-1)/N of seats are remote at N nodes, so this path is the
-  normal one. Streams are mutually authenticated, keepalive-checked, and carry a
+  normal one. Streams are mutually authenticated (the mechanism, mTLS or
+  tokens, is chosen in the stage 2 build), keepalive-checked, and carry a
   bounded queue per stream (as `pump.go`), so a slow peer never blocks a session
   actor.
 - **Cross-node MATCHED.** The seek record gains `edge_node` and `conn`
@@ -442,7 +467,7 @@ The harness needs fake membership and partition injection first (plan step 3).
    writes), #233 (`startGame`, adoption), #234 (AUTHENTICATE from the index,
    `RepairIndex`), #236 (crash phase) and #237 (e2e restart check).
 
-**Stage 2 (after stage 1 ships and D2 to D5 are answered)**
+**Stage 2 (D2 to D5 decided 2026-12-01; built after stage 1 ships and the first-beta shape is decided)**
 3. **#187, the claim event and the harness pieces.** Fail-closed unknown-event
    rule, the codec event, fake membership and partition injection.
 4. **Ownership guard, membership and takeover.** I9 enabled.
@@ -475,14 +500,21 @@ The harness needs fake membership and partition injection first (plan step 3).
 - **D3. DECIDED.** Redis loss never stops play. The alternative (self-fence
   after a refresh gap) pauses every game on every Redis blip. The cost accepted:
   a node that dies during a Redis outage leaves its games frozen until
-  membership returns, and #207's credit rule covers the lost time.
+  membership returns. GS-9's credit covers that time only up to T (2 min). A
+  Redis outage longer than T together with a node death voids that node's
+  games (`ABORT_OUTAGE`). This is a double failure, outside NFR-2's
+  single-node-failure guarantee, and it is the accepted cost of D3.
 - **D4. DECIDED.** Direct gRPC streams between nodes, for remote seats only.
   Recorded in MASTER-PLAN ADR-21, which says what it does not decide.
 - **D5. DECIDED.** Deploy as an explicit hand-off (§6.4), not as a node loss.
+  The hand-off writes a claim, so it needs every node to read claims first
+  (§6.1, D2). The first deploy of the stage 2 binary therefore cannot hand off:
+  it ships as a release that reads claims and writes none, deployed as a node
+  loss, and hand-off is turned on only once every node runs it. #187's open
+  fail-closed rule is a prerequisite of D5 as well as D2.
   A node loss costs up to the 6 s membership TTL, plus the 2 s poll, plus the
   5 to 10 s sweep of the owner index (§6.4), plus the adoption itself: up to
-  about 18 s before adoption starts, or 24 s under one reading of §6.3's
-  observer rule (§6.4, failover target). At 200k live games every deploy would look like a
+  about 18 s before adoption starts (§6.4, failover target). At 200k live games every deploy would look like a
   crash. These timings are proposals, not measurements (G-E).
 
 These are the owner's decisions. Review by other streams is not recorded.
