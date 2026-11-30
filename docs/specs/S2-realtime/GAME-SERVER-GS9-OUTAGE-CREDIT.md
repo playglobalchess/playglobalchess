@@ -1134,3 +1134,23 @@ precedence (v0.4 S8) and the abort write bound (v0.4 S10) by §6 and §8; the
   superseded stays announced as paused (it never sends `paused:false`). `since_ms`
   is `0`, meaning unknown, when the node had never renewed (not Ready, not loaded).
 
+
+**As built (build step 5: wiring, switch still off by default)** (`cmd/e2e-server/outage.go`).
+- The only server binary today is the dev `e2e-server`; there is no production
+  `cmd` yet. This step wires the node into it behind `-outage-credit`. Without
+  the flag nothing changes. A production entry point must repeat the same order.
+- Order: build the node, `SetService`, run `node.Run`, wait until the snapshot is
+  `Loaded` (1 minute, else exit), only then listen. `AdoptLive` runs after that
+  and `SetReady` follows it only when adoption returned no error. A node that
+  cannot start (no lease with gaps or live games present, or a clock behind the
+  lease) never listens.
+- `ErrSuperseded` stops the process.
+- `-outage-enable` writes `enabled_at_ms = now`. It is the switch. Without it the
+  lease keeps `enabled_at_ms = 0` and the credit is off. A running node picks the
+  change up at its next lease reread (up to 10 s).
+- Not turned on anywhere: the rollout constraints of `PROTOCOL-V1.4-OUTAGE.md`
+  section 8 (no `0x0B` written until every reader of the event store runs v1.4)
+  still gate enabling it on any shared store. `-outage-enable` is for local runs.
+- Not tested here: `SetReady` after adoption (it is in `main`), and the real
+  DynamoDB lease store through this wiring (CI's DynamoDB Local runs the lease
+  contract suite, not this path).
