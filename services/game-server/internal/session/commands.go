@@ -48,7 +48,7 @@ func SnapshotOf(st game.State, now time.Time, tc clock.TimeControl) Snapshot {
 		Ply:             st.Ply,
 		Turn:            st.TurnIdx,
 		Phase:           st.Phase,
-		RemainingMs:     st.ClocksAt(uint64(now.UnixMilli()), tc),
+		RemainingMs:     st.ClocksAt(uint64(now.UnixMilli()), tc, nil),
 		Ended:           st.Phase == game.PhaseEnded,
 		Terminal:        st.Termination,
 		LastMoveUCI:     st.LastMoveUCI(),

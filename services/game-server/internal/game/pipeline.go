@@ -271,7 +271,7 @@ func decideMove(ctx context.Context, s State, c CmdMove, nowMs uint64, opts Fold
 	cl := s.Clock
 	if s.Ply >= firstMovePlies {
 		var clkErr error
-		cl, clkErr = s.Clock.Apply(opts.TimeControl, int(c.Seat), s.ElapsedMs(chargeMs))
+		cl, clkErr = s.Clock.Apply(opts.TimeControl, int(c.Seat), s.ElapsedMs(chargeMs, nil))
 		if clkErr != nil {
 			if errors.Is(clkErr, clock.ErrFlagged) {
 				d, err := flagDecision(ctx, s, c.Seat, oracle)
@@ -328,13 +328,13 @@ func moveTimeMs(s State, c CmdMove, nowMs uint64) uint64 {
 // decideTick is the idle flag check (§3.5): charge the side to move up to now
 // from the CURRENT state, so after a rewind the right seat is charged.
 func decideTick(ctx context.Context, s State, nowMs uint64, opts FoldOptions, oracle LegalityOracle) (Decision, error) {
-	if firstMoveTimedOut(s, nowMs, opts) {
+	if firstMoveTimedOut(s, nowMs, opts, nil) {
 		return abortDecision(SystemActor), nil
 	}
 	if s.RunningSeat() == NoSeat {
 		return Decision{}, nil
 	}
-	if flagged, err := sideToMoveFlagged(s, nowMs, opts); err != nil || !flagged {
+	if flagged, err := sideToMoveFlagged(s, nowMs, opts, nil); err != nil || !flagged {
 		return Decision{}, err
 	}
 	return flagDecision(ctx, s, s.TurnIdx, oracle)
@@ -344,12 +344,12 @@ func decideTick(ctx context.Context, s State, nowMs uint64, opts FoldOptions, or
 // first-move timeout while plies 0 or 1 are still to be played (#124). The
 // baseline is the last change (ClockStarted, the first move, or a rewind), so
 // each side gets the full timeout.
-func firstMoveTimedOut(s State, nowMs uint64, opts FoldOptions) bool {
+func firstMoveTimedOut(s State, nowMs uint64, opts FoldOptions, g Gaps) bool {
 	if s.Phase != PhaseLive || !s.ClockStartedSet || s.HalfTerminal != nil || s.Ply >= firstMovePlies {
 		return false
 	}
 	limit := opts.firstMoveTimeoutMs()
-	return limit > 0 && s.ElapsedMs(nowMs) > limit
+	return limit > 0 && s.ElapsedMs(nowMs, g) > limit
 }
 
 // NextTickMs is the earliest instant (epoch ms) at which CmdTickFlag can end
@@ -358,7 +358,7 @@ func firstMoveTimedOut(s State, nowMs uint64, opts FoldOptions) bool {
 // when no tick can change anything (ended, not started, half-terminal). A tick
 // decided before this instant is a no-op, so the transport needs no work until
 // then; any committed command can move it, so it is recomputed after each one.
-func NextTickMs(s State, opts FoldOptions) (atMs uint64, ok bool) {
+func NextTickMs(s State, opts FoldOptions, g Gaps) (atMs uint64, ok bool) {
 	if s.Phase != PhaseLive || !s.ClockStartedSet || s.HalfTerminal != nil || s.Clock.Flagged() {
 		return 0, false
 	}
@@ -368,7 +368,7 @@ func NextTickMs(s State, opts FoldOptions) (atMs uint64, ok bool) {
 			return 0, false
 		}
 		// firstMoveTimedOut: elapsed > limit.
-		return s.LastChangeTS + uint64(limit) + 1, true
+		return g.shiftDeadline(s.LastChangeTS, s.LastChangeTS+uint64(limit)+1), true
 	}
 	seat := s.RunningSeat()
 	if seat == NoSeat || seat >= len(s.Clock.RemainingMs) {
@@ -379,7 +379,7 @@ func NextTickMs(s State, opts FoldOptions) (atMs uint64, ok bool) {
 	if slack < 0 {
 		slack = 0
 	}
-	return s.LastChangeTS + uint64(slack) + 1, true
+	return g.shiftDeadline(s.LastChangeTS, s.LastChangeTS+uint64(slack)+1), true
 }
 
 // abortDecision ends the game with no result: Aborted + GameEnded{ABORT} as one
@@ -391,11 +391,11 @@ func abortDecision(by uint8) Decision {
 	return d
 }
 
-func sideToMoveFlagged(s State, nowMs uint64, opts FoldOptions) (bool, error) {
+func sideToMoveFlagged(s State, nowMs uint64, opts FoldOptions, g Gaps) (bool, error) {
 	if s.RunningSeat() == NoSeat {
 		return false, nil
 	}
-	_, err := s.Clock.Apply(opts.TimeControl, int(s.TurnIdx), s.ElapsedMs(nowMs))
+	_, err := s.Clock.Apply(opts.TimeControl, int(s.TurnIdx), s.ElapsedMs(nowMs, g))
 	if err == nil {
 		return false, nil
 	}
@@ -571,7 +571,7 @@ func decideAcceptTakeback(ctx context.Context, s State, c CmdAcceptTakeback, now
 	if err := takebackAllowed(s); err != nil {
 		return Decision{}, err
 	}
-	if flagged, err := sideToMoveFlagged(s, nowMs, opts); err != nil {
+	if flagged, err := sideToMoveFlagged(s, nowMs, opts, nil); err != nil {
 		return Decision{}, err
 	} else if flagged {
 		return flagDecision(ctx, s, s.TurnIdx, oracle) // no refund for a flagged player

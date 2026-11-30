@@ -98,7 +98,7 @@ const staleRecheck = time.Second
 
 // publishTick recomputes the flag deadline from s.st. Actor goroutine only.
 func (s *Session) publishTick() {
-	at, due := game.NextTickMs(s.st, s.opts)
+	at, due := game.NextTickMs(s.st, s.opts, nil)
 	if s.stale || s.needReload {
 		// s.st is behind the store: a deadline derived from it can be minutes
 		// late. Re-check after staleRecheck (the old 1 s poll's healing, kept);

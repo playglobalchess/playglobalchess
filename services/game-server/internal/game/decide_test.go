@@ -684,10 +684,10 @@ func TestClockStartAndCharging(t *testing.T) {
 		for _, ev := range liveStream(false) {
 			m.apply(ev, nil)
 		}
-		if m.s.ClockStartedSet || m.s.ElapsedMs(9_999_999) != 0 || m.s.RunningSeat() != NoSeat {
+		if m.s.ClockStartedSet || m.s.ElapsedMs(9_999_999, nil) != 0 || m.s.RunningSeat() != NoSeat {
 			t.Fatalf("clock should not run before start: %+v", m.s)
 		}
-		if cl := m.s.ClocksAt(9_999_999, baseOpts().TimeControl); cl[0] != 300_000 || cl[1] != 300_000 {
+		if cl := m.s.ClocksAt(9_999_999, baseOpts().TimeControl, nil); cl[0] != 300_000 || cl[1] != 300_000 {
 			t.Fatalf("clocks before start %v", cl)
 		}
 		d := m.do(CmdStartClock{}, 0)
@@ -727,7 +727,7 @@ func TestClockStartAndCharging(t *testing.T) {
 
 	t.Run("ElapsedMs never negative", func(t *testing.T) {
 		m := newSim(t, false)
-		if m.s.ElapsedMs(m.now-1) != 0 || m.s.ElapsedMs(m.now) != 0 || m.s.ElapsedMs(m.now+7) != 7 {
+		if m.s.ElapsedMs(m.now-1, nil) != 0 || m.s.ElapsedMs(m.now, nil) != 0 || m.s.ElapsedMs(m.now+7, nil) != 7 {
 			t.Fatal("ElapsedMs wrong around the baseline")
 		}
 	})
@@ -736,28 +736,28 @@ func TestClockStartAndCharging(t *testing.T) {
 		m := newSim(t, false)
 		tc := baseOpts().TimeControl
 		// Before both seats have moved nobody is charged (#124).
-		if cl := m.s.ClocksAt(m.now+10_000, tc); cl[0] != 300_000 || cl[1] != 300_000 {
+		if cl := m.s.ClocksAt(m.now+10_000, tc, nil); cl[0] != 300_000 || cl[1] != 300_000 {
 			t.Fatalf("clocks before the first moves %v", cl)
 		}
-		m.move(2_000)                        // white's first move: clockless
-		m.move(2_000)                        // black's first move: clockless
-		cl := m.s.ClocksAt(m.now+10_000, tc) // white to move, clock running
+		m.move(2_000)                             // white's first move: clockless
+		m.move(2_000)                             // black's first move: clockless
+		cl := m.s.ClocksAt(m.now+10_000, tc, nil) // white to move, clock running
 		if cl[0] != 290_000 || cl[1] != 300_000 {
 			t.Fatalf("clocks %v", cl)
 		}
 		m.move(2_000) // white: 300000-2000+3000
-		cl = m.s.ClocksAt(m.now+10_000, tc)
+		cl = m.s.ClocksAt(m.now+10_000, tc, nil)
 		if cl[0] != 301_000 || cl[1] != 290_000 {
 			t.Fatalf("after white moved: %v", cl)
 		}
 		// The per-move delay absorbs the first part of the think.
 		tcDelay := tc
 		tcDelay.PerMoveMs = 4_000
-		if cl = m.s.ClocksAt(m.now+10_000, tcDelay); cl[1] != 294_000 {
+		if cl = m.s.ClocksAt(m.now+10_000, tcDelay, nil); cl[1] != 294_000 {
 			t.Fatalf("with delay: %v", cl)
 		}
 		// Floored at zero, and the stored state is unchanged.
-		if cl = m.s.ClocksAt(m.now+10_000_000, tc); cl[1] != 0 || cl[0] != 301_000 {
+		if cl = m.s.ClocksAt(m.now+10_000_000, tc, nil); cl[1] != 0 || cl[0] != 301_000 {
 			t.Fatalf("floored: %v", cl)
 		}
 		if m.s.Clock.RemainingMs[1] != 300_000 {
@@ -765,7 +765,7 @@ func TestClockStartAndCharging(t *testing.T) {
 		}
 		// Nobody runs after the end.
 		m.do(CmdResign{By: black}, 10)
-		if cl = m.s.ClocksAt(m.now+10_000, tc); cl[0] != 301_000 || cl[1] != 300_000 {
+		if cl = m.s.ClocksAt(m.now+10_000, tc, nil); cl[0] != 301_000 || cl[1] != 300_000 {
 			t.Fatalf("after end: %v", cl)
 		}
 	})
@@ -1189,7 +1189,7 @@ func TestMoveChargedToReceiptTime(t *testing.T) {
 		if ts := m.s.History[2].ServerTS; ts != base+20_000 || m.s.LastChangeTS != base+20_000 {
 			t.Fatalf("server_ts %d last change %d, want the decide time %d", ts, m.s.LastChangeTS, base+20_000)
 		}
-		if got := m.s.ElapsedMs(base + 21_000); got != 1_000 {
+		if got := m.s.ElapsedMs(base+21_000, nil); got != 1_000 {
 			t.Fatalf("opponent charged %d ms 1 s after the move was processed, want 1000", got)
 		}
 	})
