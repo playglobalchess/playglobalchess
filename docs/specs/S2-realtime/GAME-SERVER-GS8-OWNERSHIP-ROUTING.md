@@ -5,9 +5,9 @@
 | Spec ID | SPEC-S2-GAME-SERVER-GS8 (closes Q-GS2; amends GS-3 §3.5/§6, GS-6 §3.2/§3.4/§5/§6.3, GS-7 §3.5) |
 | Owner | S2 Real-time |
 | Status | DRAFT |
-| Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended) and built (#226, #230, #232, #233, #234, #236, #237). Stage 2 is not approved. |
-| Version | 0.4 (v0.3 plus drift corrections to the stage 1 build, §13) |
-| Last updated | 2026-11-30 |
+| Approvals | Stage 1 approved by the owner 2026-11-27 (D1 and Q1 as recommended) and built (#226, #230, #232, #233, #234, #236, #237). The owner decided D2 to D5 as recommended on 2026-12-01. Stage 2 is not built, and whether the first beta needs it is open. |
+| Version | 0.5 (v0.4 plus the owner's D2 to D5 decisions, §8) |
+| Last updated | 2026-12-01 |
 | Fixes (issues) | #98 (stage 1 restart half, stage 2 failover half), #173 (stage 2); #203 is their acceptance test |
 | Depends on | GS-3 (session), GS-4 (event store, seq-conditional append), GS-5 (Redis pool), GS-6 (transport), GS-7 (fold) |
 | Gates it feeds | G-E (scale proven). XII.2 launch bar: chaos test with zero in-progress-game loss. |
@@ -449,17 +449,23 @@ The harness needs fake membership and partition injection first (plan step 3).
   rated play is off, and design the credit with #207 before stage 2. Alternative: land #207's credit first, so a restart
   never costs a player a game. Stage 1 ships earlier under the recommendation.
 
-**Needed before stage 2 code (not now)**
-- **D2.** Claim at every adoption, never at the opening (recommended), or in
-  every opening batch (every game then needs the claim event on a rollback, a
-  one-way door at launch).
-- **D3.** Redis loss never stops play (recommended) or self-fence after a
-  refresh gap.
-- **D4.** Peer link: direct gRPC streams between nodes (recommended) or a broker.
-  ADR-12 names gRPC for the engine boundary only, and ADR-15 rejects a network
-  hop on the move path, so this needs its own recorded decision limited to
-  remote seats.
-- **D5.** Deploy as an explicit hand-off (recommended) or as a node loss.
+**Needed before stage 2 code. DECIDED by the owner on 2026-12-01, all four as recommended.**
+- **D2. DECIDED.** Claim at every adoption, never at the opening. The
+  alternative (a claim in every opening batch) makes every game need the claim
+  event on a rollback, a one-way door at launch. The rollout needs #187's
+  fail-closed rule for safety-relevant event types first (§6.1). The part of
+  #187 that adds it is not built and needs its own owner decision.
+- **D3. DECIDED.** Redis loss never stops play. The alternative (self-fence
+  after a refresh gap) pauses every game on every Redis blip. The cost accepted:
+  a node that dies during a Redis outage leaves its games frozen until
+  membership returns, and #207's credit rule covers the lost time.
+- **D4. DECIDED.** Direct gRPC streams between nodes, for remote seats only.
+  Recorded in MASTER-PLAN ADR-21, which says what it does not decide.
+- **D5. DECIDED.** Deploy as an explicit hand-off (§6.4), not as a node loss.
+  A node loss costs the 6 s membership TTL, the 2 s poll and the adoption, and
+  at 200k live games every deploy would look like a crash.
+
+These are the owner's decisions. Review by other streams is not recorded.
 
 ## 9. Review of v0.1: what changed
 
@@ -479,7 +485,7 @@ GS-3 §3.5 and §6 (the ownership guard, stage 2); GS-7 `State.Players` and
 UUIDv7 game ids (stage 1); GS-6 §3.2, §3.4, §5, §6.3
 (AUTHENTICATE lookup in stage 1; reconnect to another node in stage 2); GS-7
 §3.5 (the rebuilt game's timers); GAME-SERVER Q-GS2 (closed by this spec);
-PROTOCOL §4A (the claim event, stage 2); ADR-16 (D1).
+PROTOCOL §4A (the claim event, stage 2); ADR-16 (D1); MASTER-PLAN ADR-21 (D4, stage 2).
 
 ## 11. Not decided here
 
