@@ -417,6 +417,17 @@ jobs:
     # filter (e2e) runs it on any change except docs and the mobile clients.
     if: ${{ needs.changes.outputs.e2e == 'true' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
+    # DynamoDB Local backs the restart e2e (e2e/restart.e2e.test.ts, GS-8 stage
+    # 1 section 5): the server is killed mid-game and restarted over the same
+    # durable store. The test skips when DYNAMODB_LOCAL_ENDPOINT is unset.
+    services:
+      dynamodb-local:
+        image: amazon/dynamodb-local:latest
+        ports:
+          - 8000:8000
+    env:
+      DYNAMODB_LOCAL_ENDPOINT: http://localhost:8000
+      AWS_REGION: us-east-1
     steps:
       - uses: actions/checkout@v4
       - name: Rust (for cgo staticlibs + wasm codec)
