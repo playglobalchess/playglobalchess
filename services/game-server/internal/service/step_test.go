@@ -118,7 +118,7 @@ func TestATimedOutAttemptCommitsLateAndTheNextExtendsTheSameGap(t *testing.T) {
 	}
 }
 
-func TestAReadBackAfterABackwardWallStepAdoptsNothing(t *testing.T) {
+func TestABackwardWallStepSendsNothingAndPauses(t *testing.T) {
 	r := ready(t)
 	before := r.node.Snapshot().RenewedMs
 	sent := len(r.store.renews)

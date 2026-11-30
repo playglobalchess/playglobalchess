@@ -59,11 +59,9 @@ func TestRestartUnderAnotherNodeRecordsTheDowntimeAsOneRealGap(t *testing.T) {
 		t.Fatalf("gaps = %+v, want one real gap [%d, %d) by n2 incarnation 2", gaps, last, clock.wall)
 	}
 	// The old process is fenced.
-	if err := a.step(); err == nil {
-		clock.pass(500)
-		if err := a.step(); err != ErrSuperseded {
-			t.Fatalf("the old node's step = %v, want ErrSuperseded", err)
-		}
+	clock.pass(500)
+	if err := a.step(); err != ErrSuperseded {
+		t.Fatalf("the old node's step = %v, want ErrSuperseded", err)
 	}
 	if !a.node.Snapshot().Superseded || !a.hasAlarm("superseded") {
 		t.Fatalf("old node: snapshot %+v alarms %v", a.node.Snapshot(), a.alarm)

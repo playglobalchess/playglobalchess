@@ -199,6 +199,17 @@ import cycle. Differences from the sketch above:
   `Step`. `Restored()` closes after the new snapshot is published, when the node
   becomes `Ready`, when the proof returns after a pause, or when a real gap
   longer than T is recorded.
+- A gap judged suspect by any attempt stays suspect while it is extended, so the
+  stored flag does not depend on which attempt commits last. Doubt credits the
+  players and never aborts.
+- **Known limit.** Suspect classification compares wall and monotonic time over
+  the whole gap. A real outage that contains a clock step of more than S, or that
+  is long enough for drift (100 ppm over about four hours) to exceed S, is
+  classed suspect: it credits in full and does not abort. This follows the rule
+  as written above.
+- The lease reread runs before the renewal's stamp is read and is best effort: a
+  failed read waits for the next 10 s interval, so a slow store cannot age the
+  stamp past the S >= 2P + timeout budget.
 - Not built in this step: the seeding **command** (only the store call
   `SeedLease` and `SetLeaseEnabled` exist), the host-clock probe
   (`adjtimex`), and the wiring into `cmd` and the transport.

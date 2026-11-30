@@ -98,7 +98,7 @@ func TestStartGapGrowsUntilReadyAndACrashDuringAdoptionAddsUp(t *testing.T) {
 	}
 }
 
-func TestReadyPublishesTheSnapshotBeforeRestoredCloses(t *testing.T) {
+func TestReadyFlipsOnTheNextRenewalAndRestoredFires(t *testing.T) {
 	r := newRig(t, "n1", newStore(), &fakeClock{wall: 10000, mono: 1})
 	r.started()
 	restored := r.node.Restored()
@@ -112,7 +112,11 @@ func TestReadyPublishesTheSnapshotBeforeRestoredCloses(t *testing.T) {
 	seen := make(chan *Snapshot, 1)
 	go func() { <-restored; seen <- r.node.Snapshot() }()
 	r.clock.pass(500)
-	r.step()
+	if err := r.step(); err != nil {
+		t.Fatal(err)
+	}
+	// Order (publish, then close) is by construction in committed(); a goroutine
+	// that is scheduled late cannot prove it, so this checks the outcome only.
 	if s := <-seen; !s.Ready || !s.Fresh(r.clock.wall, DefaultStaleMs) {
 		t.Fatalf("a watcher woke on Restored() and read %+v", s)
 	}

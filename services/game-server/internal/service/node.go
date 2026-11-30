@@ -146,6 +146,7 @@ type Node struct {
 	enabledAt      int64
 	lastLeaseRead  int64
 	gaps           map[int64]game.Gap // by StartMs
+	suspectStart   map[int64]bool     // gap starts judged suspect by any attempt
 	claimNonce     string             // reused while the stored lease is the one it claims
 	claimForInc    int64
 	claimForNonce  string
@@ -165,7 +166,7 @@ func New(cfg Config) (*Node, error) {
 	if err := cfg.defaults(); err != nil {
 		return nil, err
 	}
-	n := &Node{cfg: cfg, gaps: map[int64]game.Gap{}, g0: -1}
+	n := &Node{cfg: cfg, gaps: map[int64]game.Gap{}, suspectStart: map[int64]bool{}, g0: -1}
 	n.snap.Store(&Snapshot{})
 	p, r := make(chan struct{}), make(chan struct{})
 	n.paused.Store(&p)
@@ -182,7 +183,10 @@ func (n *Node) Snapshot() *Snapshot { return n.snap.Load() }
 func (n *Node) SetReady() { n.wantReady.Store(true) }
 
 // Paused returns a channel closed when a pause begins: the node has no fresh
-// proof. It is closed once per pause and then replaced.
+// proof. It is closed once per pause and then replaced, so a caller that reads
+// it during a pause gets an open channel: it must also check
+// Snapshot().Fresh. A superseded node closes neither channel; Run returns
+// ErrSuperseded instead, and a caller must stop serving on that.
 func (n *Node) Paused() <-chan struct{} { return *n.paused.Load() }
 
 // Restored returns a channel closed on each restoration (the proof is back, or
@@ -294,14 +298,18 @@ func (n *Node) TryStart(ctx context.Context) error {
 
 // firstStartOrRefuse handles a missing lease (Start step 3).
 func (n *Node) firstStartOrRefuse(ctx context.Context) error {
+	// Each call gets its own timeout: a slow live_games scan must not starve the seed.
 	rc, cancel := n.withTimeout(ctx)
-	defer cancel()
 	gaps, err := n.cfg.Store.ReadGaps(rc, n.cfg.Cluster)
+	cancel()
 	if err != nil {
 		return ctx.Err()
 	}
+	rc, cancel = n.withTimeout(ctx)
 	empty, err := n.cfg.LiveGamesEmpty(rc)
+	cancel()
 	if err != nil {
+		n.alarm("live_games_unreadable", "cannot tell whether live games exist: %v", err)
 		return ctx.Err()
 	}
 	if len(gaps) > 0 || !empty {
@@ -309,7 +317,9 @@ func (n *Node) firstStartOrRefuse(ctx context.Context) error {
 		return ctx.Err()
 	}
 	// A real first start: seed, then claim with no gap.
+	rc, cancel = n.withTimeout(ctx)
 	err = n.cfg.Store.SeedLease(rc, n.cfg.Cluster, n.cfg.NodeID, n.cfg.Clock.NowMs())
+	cancel()
 	if err != nil && !errors.Is(err, game.ErrLeaseExists) {
 		return ctx.Err()
 	}
@@ -405,15 +415,17 @@ func (n *Node) Step(ctx context.Context) error {
 	if !n.started {
 		return n.TryStart(ctx)
 	}
+	if n.cfg.Clock.NowMs()-n.lastLeaseRead >= rereadEveryMs {
+		// Before the stamp is read: a slow reread must not make the stamp older
+		// than the send, which would eat the proof's S >= 2P + timeout budget.
+		if err := n.reread(ctx); err != nil {
+			return err
+		}
+	}
 	now, mono := n.cfg.Clock.NowMs(), n.cfg.Clock.MonoMs()
 	n.observePause(now)
 	if now <= n.lastAck {
 		return nil // a backward wall step: send nothing, the proof expires on its own
-	}
-	if now-n.lastLeaseRead >= rereadEveryMs {
-		if err := n.reread(ctx, now); err != nil {
-			return err
-		}
 	}
 
 	var gap *game.Gap
@@ -423,8 +435,14 @@ func (n *Node) Step(ctx context.Context) error {
 			gap = &game.Gap{StartMs: n.g0, EndMs: now, Suspect: false}
 		}
 	case now-n.lastAck >= n.cfg.StaleMs:
+		// A gap once judged suspect stays suspect while it is extended: the
+		// judgment must not depend on which attempt commits last, and doubt
+		// credits the players and never aborts their game.
 		suspect := (now-n.lastAck)-(mono-n.lastMono) > n.cfg.StaleMs
-		gap = &game.Gap{StartMs: n.lastAck, EndMs: now, Suspect: suspect}
+		if suspect {
+			n.suspectStart[n.lastAck] = true
+		}
+		gap = &game.Gap{StartMs: n.lastAck, EndMs: now, Suspect: n.suspectStart[n.lastAck]}
 	}
 	r := game.Renewal{
 		Cluster: n.cfg.Cluster, ExpectIncarnation: n.inc, ExpectNonce: n.nonce,
@@ -488,14 +506,16 @@ func (n *Node) observePause(now int64) {
 
 // reread is the 10 s lease read: it learns enabled_at_ms and finds a foreign
 // nonce. A failed read changes nothing.
-func (n *Node) reread(ctx context.Context, now int64) error {
+func (n *Node) reread(ctx context.Context) error {
+	// Best effort: a failed read is not retried until the next interval, so a
+	// slow store costs one timeout per 10 s and not one per renewal.
+	n.lastLeaseRead = n.cfg.Clock.NowMs()
 	rc, cancel := n.withTimeout(ctx)
 	l, found, err := n.cfg.Store.ReadLease(rc, n.cfg.Cluster)
 	cancel()
 	if err != nil || !found {
 		return nil
 	}
-	n.lastLeaseRead = now
 	if l.Incarnation != n.inc || l.Nonce != n.nonce {
 		n.supersede(l)
 		return ErrSuperseded
