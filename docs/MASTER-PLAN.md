@@ -1174,7 +1174,7 @@ Concrete numbers so load tests (G-E) and capacity planning have a target. **Thes
 | Matchmaking seek → matched (populated pool) | 2 s | 8 s | 30 s |
 | Page/API read (p99) | — | 200 ms | 500 ms |
 | Clock drift accumulated over a game | — | 50 ms | 100 ms |
-| Node-loss failover: node death to the game accepting commands again (**proposed, not ratified**) | — | 20 s | — |
+| Node-loss failover: node death to the game accepting commands again (**set by the owner 2026-12-01; architecture-group ratification not recorded**) | — | 20 s | — |
 
 ## IX.2 Capacity budget (NFR-3) — launch target
 | Dimension | Launch target | Design headroom |

@@ -358,9 +358,9 @@ one hot item. The claim gives the same fence through the seq condition for free.
   claim carries `gap_ms`, designed together with #207's credit event, so the
   rule is one rule. Elapsed time uses each node's wall clock, so GS-7 §3.5's
   100 ms node-skew bound applies and is tested.
-- **Failover target (proposed, not ratified).** MASTER-PLAN IX.1 has no
-  failover-time number, and NFR-7's 15 min RTO is for disaster recovery. This
-  spec proposes p99 20 s from node death to the game accepting commands. The
+- **Failover target (set by the owner, 2026-12-01).** MASTER-PLAN IX.1 had no
+  failover-time number, and NFR-7's 15 min RTO is for disaster recovery. The
+  target is p99 20 s from node death to the game accepting commands. The
   design as written takes up to about 18 s before adoption starts (6 s TTL, 2 s
   poll, 5 to 10 s sweep) plus the adoption itself, so it is at the edge of that
   target and G-E may need to shorten the sweep or the TTL. The shortest
@@ -369,8 +369,8 @@ one hot item. The claim gives the same fence through the seq condition for free.
   credit (§6.7) covers. §6.3's observer rule ("the owner has been absent for
   at least one TTL") is ambiguous: if absence counts from the key's expiry, it
   adds another 6 s (about 24 s before adoption starts) and the design misses
-  the target. Stage 2 must define absence before it is built. The owner sets
-  the number; 20 s is Kiro's proposal.
+  the target. Stage 2 must define absence before it is built. Architecture-group
+  ratification of the number is not recorded.
 - **Deploy drain (D5).** The owner stops accepting commands (`NOT_OWNER`),
   flushes, the successor claims at the quiesced head, and the draining node
   leaves membership so it is never "alive but not running". If the successor
