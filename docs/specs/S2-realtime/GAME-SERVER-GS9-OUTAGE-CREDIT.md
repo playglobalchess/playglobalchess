@@ -1154,3 +1154,24 @@ precedence (v0.4 S8) and the abort write bound (v0.4 S10) by §6 and §8; the
 - Not tested here: `SetReady` after adoption (it is in `main`), and the real
   DynamoDB lease store through this wiring (CI's DynamoDB Local runs the lease
   contract suite, not this path).
+
+**As built (#203 outage phase)** (`session/outage_harness_test.go`).
+- A seeded harness runs the real session over the real `service.Node` on one
+  `MemStore`, with a hand-moved clock. Per seed it plays a scripted legal game and
+  injects short store outages (4 to 90 s), long ones (130 to 180 s), a wall-clock
+  freeze (a suspect gap), and a crash and rebuild. 300 seeds, each also run with a
+  real gap over T from before the switch was turned on.
+- Checked after every step: O1 no write without a proof; O2 a move's charge is
+  its elapsed time minus the recorded gaps inside it (brute force), so no outage
+  under T flags a player; O3 a real gap over T ends the game `ABORT_OUTAGE` with
+  all draws on the next command or rebuild, and nothing follows the ending; O4 a
+  suspect gap or a gap from before the switch never aborts; O5 a rebuilt session
+  equals the live one.
+- Not covered: the transport (pause notice, ticker), several nodes (#173), the
+  DynamoDB store, and a long outage during adoption. The clock oracle starts at
+  ply 2, so the first two moves' clock start is not checked here.
+- Mutations checked: gaps ignored in the charge, the abort rule off, suspect gaps
+  joining the abort set, and the switch-time cut-off removed each fail the
+  harness. Two survive as equivalent: removing the first proof check (the
+  re-check before the write still refuses it) and clipping gaps at 1 instead of
+  `enabled_at_ms` (no gap before the switch overlaps a move in this harness).
