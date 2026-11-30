@@ -58,37 +58,82 @@ func snapshotEngaged(snap session.Snapshot, gameID string, seat uint8) bool {
 // this node has for the user (userGames), which is complete for an authenticated
 // user: a login whose index lookup fails is refused (GS-8 4.4). A session that
 // cannot be read while still registered is an error, so the caller fails closed.
+// A user whose pairing is still being built (matchingNow) counts as engaged.
 func (s *Server) engagedGame(ctx context.Context, uid string) (string, bool, error) {
 	s.userMu.Lock()
+	matching := s.matching[uid] > 0
 	games := make(map[string]uint8, len(s.userGames[uid]))
 	for gid, seat := range s.userGames[uid] {
 		games[gid] = seat
 	}
 	s.userMu.Unlock()
+	if matching {
+		return "", true, nil
+	}
 	for gid, seat := range games {
 		sess, ok := s.reg.Get(gid)
 		if !ok {
 			continue // the game ended or left this node
 		}
-		rctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
-		snap, err := sess.StateSnapshot(rctx)
-		cancel()
+		engaged, err := s.sessionEngaged(ctx, gid, seat, sess)
 		if err != nil {
-			select {
-			case <-sess.Closed():
-				continue // a stopped session is not a live game, even before its drop
-			default:
-			}
-			if _, still := s.reg.Get(gid); !still {
-				continue // dropped while we asked
-			}
 			return gid, false, err
 		}
-		if snapshotEngaged(snap, gid, seat) {
+		if engaged {
 			return gid, true, nil
 		}
 	}
 	return "", false, nil
+}
+
+// sessionEngaged reads one game through sess. A stopped session is not a live
+// game, but the registry may already hold a rebuilt session for the same id, so
+// it follows that one (once) before deciding the game is gone.
+func (s *Server) sessionEngaged(ctx context.Context, gid string, seat uint8, sess *session.Session) (bool, error) {
+	for try := 0; try < 2; try++ {
+		rctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+		snap, err := sess.StateSnapshot(rctx)
+		cancel()
+		if err == nil {
+			return snapshotEngaged(snap, gid, seat), nil
+		}
+		next, ok := s.reg.Get(gid)
+		if !ok {
+			return false, nil // dropped while we asked
+		}
+		if next != sess {
+			sess = next // rebuilt while we asked: read the new session
+			continue
+		}
+		select {
+		case <-sess.Closed():
+			return false, nil // stopped and not replaced: not a live game
+		default:
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// markMatching and unmarkMatching bracket the building of a pairing's session,
+// during which the game is not yet in userGames. A SEEK in that window would see
+// no game, so the guard treats these users as engaged.
+func (s *Server) markMatching(m matchmaking.Match) {
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+	for uid := range m.SeekIDs {
+		s.matching[uid]++
+	}
+}
+
+func (s *Server) unmarkMatching(m matchmaking.Match) {
+	s.userMu.Lock()
+	defer s.userMu.Unlock()
+	for uid := range m.SeekIDs {
+		if s.matching[uid]--; s.matching[uid] <= 0 {
+			delete(s.matching, uid)
+		}
+	}
 }
 
 // swapPending records p as the user's pending seek and returns the one it
@@ -129,8 +174,14 @@ func (s *Server) clearMatched(m matchmaking.Match) {
 			delete(s.pendingSeeks, uid)
 		}
 		s.userMu.Unlock()
-		if had && p.seekID != matchedSeek {
-			_ = s.cancelSeek(p)
+		if had && p.seekID != matchedSeek && s.cancelSeek(p) != nil {
+			// Still in the pool: keep the record so a close or a replacement
+			// retries the cancel (unless a newer seek has taken its place).
+			s.userMu.Lock()
+			if _, newer := s.pendingSeeks[uid]; !newer {
+				s.pendingSeeks[uid] = p
+			}
+			s.userMu.Unlock()
 		}
 	}
 }

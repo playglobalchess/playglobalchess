@@ -194,7 +194,11 @@ func (s *Server) handleSeek(ctx context.Context, c Conn, st *connState, p *codec
 	// Paired: this connection is one seat; the other seat's connection (if its
 	// owner is connected to THIS node) gets MATCHED too. Deliver to both. The
 	// seats are bound (so the guard sees the game) BEFORE the records clear.
-	s.deliverMatched(ctx, c, st, match)
+	func() {
+		s.markMatching(match) // the guard sees these users until their game is bound
+		defer s.unmarkMatching(match)
+		s.deliverMatched(ctx, c, st, match)
+	}()
 	s.clearMatched(match)
 	return true
 }

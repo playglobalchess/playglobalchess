@@ -145,9 +145,10 @@ func (f *fakeConn) waitForServer(t *testing.T, want codec.ServerMsgType, timeout
 // the end-to-end MATCHED/MOVE/ending flow can be exercised. TryClaim returns the
 // single other waiting seeker in the same pool.
 type fakePool struct {
-	mu      sync.Mutex
-	waiting map[string]matchmaking.Seeker
-	claimed map[string]bool
+	mu        sync.Mutex
+	cancelErr error // when set, Cancel fails
+	waiting   map[string]matchmaking.Seeker
+	claimed   map[string]bool
 }
 
 func newFakePool() *fakePool {
@@ -200,6 +201,9 @@ func (p *fakePool) Remove(_ context.Context, _ string, ids ...string) error {
 func (p *fakePool) Cancel(_ context.Context, _, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.cancelErr != nil {
+		return p.cancelErr
+	}
 	delete(p.waiting, id)
 	delete(p.claimed, id)
 	return nil

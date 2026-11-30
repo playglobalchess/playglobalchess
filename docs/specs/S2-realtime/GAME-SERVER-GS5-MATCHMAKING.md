@@ -205,10 +205,18 @@ double click is therefore one seek, not an error. The transport records
 `Matchmaker.Seek`, and calls `SeekPool.Cancel` on replacement and when the owning connection
 closes; MATCHED clears the record (the pool's `Remove` already dropped the seek). Before this slice nothing called `Cancel` (a Redis seek lingered for `seekTTL`,
 `matchmaking/redis.go:34`); the transport now does, on its own bounded context
-(never the request's, which ends with the connection), and keeps the record when a
-cancel fails so the next replacement or close retries it. When a match lands, any
+(never the request's, which ends with the connection). When a cancel fails the
+record is kept so a close or replacement retries it, on the SEEK error path and in
+the on-match cleanup below; a replaced seek whose cancel fails, and a close-time
+cancel that fails, are left to the pool TTL (a self-pair is impossible, #227). When a match lands, any
 OTHER pending seek of a matched user (a replacement that raced the pairing) is
-withdrawn too, after the seats are bound, so the guard sees the new game.
+withdrawn too, after the seats are bound, so the guard sees the new game. That
+other seek's connection is not told, so its client keeps showing "seeking" until
+it receives MATCHED or reconnects. While a pairing's session is being built (the
+game is not yet in `userGames`) its two users count as engaged (`matching`), so a
+SEEK in that window is refused. The window from the claim to the opening write
+remains open. A session that stopped is followed to the rebuilt session the
+registry holds for the same game before the game is judged gone.
 
 **Refusal reply.** `ERROR{PROTOCOL_VIOLATION}` with the text "already in a game",
 logged, nothing enqueued, connection stays open. §4A.7 is frozen, so no new code
