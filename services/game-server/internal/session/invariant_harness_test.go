@@ -61,6 +61,9 @@ type harness struct {
 	offers   *offerModel
 	lastMove *harnessMove
 	log      []string
+	// noOfferOracle skips I5: the crash phase cannot know whether a killed
+	// command committed, so it cannot keep the offer oracle in step.
+	noOfferOracle bool
 }
 
 // --- the draw-offer oracle --------------------------------------------------
@@ -260,7 +263,7 @@ func (h *harness) check() string {
 	if d := pureDiff(liveSt, pure); d != "" {
 		broken = append(broken, "I4 live != pure Fold: "+d)
 	}
-	if want := h.offers.expected(liveSnap.Ended); liveSt.DrawOfferBy != want {
+	if want := h.offers.expected(liveSnap.Ended); !h.noOfferOracle && liveSt.DrawOfferBy != want {
 		broken = append(broken, fmt.Sprintf("I5 live drawOfferBy %d but the %s offer rules say %d",
 			liveSt.DrawOfferBy, h.offers.rules.name, want))
 	}
