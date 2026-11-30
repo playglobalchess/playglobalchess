@@ -244,3 +244,49 @@ describe("clocks stand still while the server is paused or the connection is dow
     expect(displayClocks(s, 10000)).toEqual([294000, 290000]);
   });
 });
+
+describe("review fixes (PR 4)", () => {
+  const busyAt = (ply: number): ServerMsg => ({
+    MoveRejected: { game_id: GID, ply_expected: ply, reason: Reason.ServerBusy },
+  });
+
+  it("a SERVER_BUSY for another ply is not for the move in flight", () => {
+    const s0 = sent(move(playing()));
+    expect(server(s0, busyAt(2))).toBe(s0);
+  });
+
+  it("a held move gets a STATE requested when the pause ends without one", () => {
+    let s = move(status(playing(), true));
+    s = status(s, false);
+    expect(s.needsResync).toBe(true);
+  });
+
+  it("a move that was not held does not ask for a STATE when the pause ends", () => {
+    let s = server(sent(move(playing())), busyAt(0));
+    s = status(status(s, true), false);
+    expect(s.needsResync).toBe(false);
+  });
+
+  it("a STATE that keeps the move leaves our clock stopped", () => {
+    let s = move(status(playing(), true));
+    s = server(s, { State: { game_id: GID, state: sb(START_FEN, 0, [300000, 290000], { ply: 0, running_seat: 0 }) } });
+    expect(s.pendingMove).not.toBeNull();
+    expect(s.clockRun).toBeNull();
+  });
+
+  it("the clock of a discarded move does not count the pause", () => {
+    let s = server(playing(), { State: { game_id: GID, state: sb(START_FEN, 0, [300000, 290000], { ply: 0, running_seat: 0 }) } }, 1000);
+    s = sent(move(s, "e2e4", 1000));
+    s = status(s, true, 2000);
+    s = status(s, false, 12000);
+    s = server(s, { MoveRejected: { game_id: GID, ply_expected: 0, reason: Reason.Illegal } }, 12000);
+    expect(displayClocks(s, 12000)[0]).toBeGreaterThan(290000);
+  });
+
+  it("an unwritten move counts as busy and is retried", () => {
+    let s = reduce(move(playing()), { kind: "moveUnwritten" });
+    expect(s.pendingMove).toMatchObject({ sent: false, busy: 1, retryOk: false });
+    s = reduce(s, { kind: "moveRetry" });
+    expect(releasable(s)).toBe(true);
+  });
+});

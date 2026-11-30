@@ -186,7 +186,13 @@ export function useGame(opts: UseGameOptions): UseGameResult {
     const s = stateRef.current;
     const m = s.pendingMove;
     if (m == null || s.gameId == null) return;
-    if (sockRef.current?.move(s.gameId, m.prevPly + 1, m.uci)) dispatch({ kind: "moveSent" });
+    let written = false;
+    try {
+      written = sockRef.current?.move(s.gameId, m.prevPly + 1, m.uci) === true;
+    } catch {
+      written = false;
+    }
+    dispatch({ kind: written ? "moveSent" : "moveUnwritten" });
   }, [releaseNow, pmKey]);
 
   // After a SERVER_BUSY the move is retried after 1 s, doubling to 8 s, unless

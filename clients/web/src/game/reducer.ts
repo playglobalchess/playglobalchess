@@ -161,6 +161,7 @@ export type Action =
   | { kind: "resyncSent" } // the hook sent a RESYNC for needsResync
   | { kind: "conn"; status: ConnStatus; at: number } // the socket's status changed
   | { kind: "moveSent" } // the hook wrote the pending MOVE frame to the socket
+  | { kind: "moveUnwritten" } // the socket refused the write: treat as a busy answer
   | { kind: "moveRetry" } // the SERVER_BUSY retry timer fired
   // `at` is the local monotonic time (ms) the action happened: the clock anchor
   // (#112). REQUIRED, so a dispatch path that forgets it is a type error rather
@@ -215,6 +216,12 @@ export function reduce(state: GameState, action: Action): GameState {
       const pm = state.pendingMove;
       if (pm == null || pm.sent) return state;
       return { ...state, pendingMove: { ...pm, sent: true, retryOk: false } };
+    }
+
+    case "moveUnwritten": {
+      const pm = state.pendingMove;
+      if (pm == null || pm.sent) return state;
+      return { ...state, pendingMove: { ...pm, busy: pm.busy + 1, retryOk: false } };
     }
 
     case "moveRetry": {
@@ -306,8 +313,17 @@ function refreeze(s: GameState, at: number): GameState {
   const frozen = s.paused || !s.connected;
   if (frozen && s.frozenAt == null) return { ...s, frozenAt: at };
   if (!frozen && s.frozenAt != null) {
+    const pm = s.pendingMove;
     return {
       ...s,
+      pendingMove:
+        pm == null
+          ? pm
+          : {
+              ...pm,
+              prevClocks: displayClocks({ clocks: pm.prevClocks, clockRun: pm.prevClockRun, frozenAt: s.frozenAt }, at),
+              prevClockRun: pm.prevClockRun != null ? { seat: pm.prevClockRun.seat, since: at } : null,
+            },
       clocks: displayClocks(s, at),
       clockRun: s.clockRun != null ? { seat: s.clockRun.seat, since: at } : null,
       frozenAt: null,
@@ -467,6 +483,9 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
       // busy answer with nothing in flight is not for us to act on.
       if (r.reason === Reason.ServerBusy) {
         if (pm == null || !pm.sent) return state;
+        // The server answers with the game's current ply: a busy for any other
+        // ply belongs to an earlier move that was already dropped.
+        if (r.ply_expected !== pm.prevPly) return state;
         return { ...state, pendingMove: { ...pm, sent: false, busy: pm.busy + 1, retryOk: false } };
       }
       // A reject cannot be for a move that was never written: leave it held.
@@ -529,8 +548,9 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
         // stayed stale, the next MOVE would send ply_expected = stale+1 and be
         // rejected StalePly forever. v1.3 STATE carries the server ply directly.
         ply: s.state.ply,
-        clocks: s.state.clocks.slice(),
-        clockRun: ended ? null : runFromBody(b, at),
+        // A kept move stops our clock, as localMove does.
+        clocks: kept != null ? displayClocks({ clocks: b.clocks, clockRun: runFromBody(b, at) }, at) : s.state.clocks.slice(),
+        clockRun: ended || kept != null ? null : runFromBody(b, at),
         pendingMove: kept,
         needsResync: false,
         resyncAttempts: 0,
@@ -590,6 +610,9 @@ function reduceServer(state: GameState, msg: ServerMsg, at: number): GameState {
         ...state,
         paused: m.paused,
         pendingMove: !m.paused && pm != null && !pm.sent ? { ...pm, retryOk: true } : pm,
+        // A move held since before this pause ended has seen no STATE since it
+        // was made: ask for one, or it would stay held for good.
+        needsResync: !m.paused && pm != null && !pm.sent && pm.held ? true : state.needsResync,
       };
       return refreeze(next, at);
     }

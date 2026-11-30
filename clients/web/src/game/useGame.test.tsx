@@ -59,8 +59,14 @@ class FakeSocket implements SocketLike {
   onerror: ((err: unknown) => void) | null = null;
   onmessage: ((ev: { data: unknown }) => void) | null = null;
   closed = false;
+  /** Test hook: make the next send() throw, as a socket that refuses the write. */
+  failNextSend = false;
 
   send(data: ArrayBufferLike): void {
+    if (this.failNextSend) {
+      this.failNextSend = false;
+      throw new Error("refused");
+    }
     this.sent.push(new Uint8Array(data));
   }
   close(): void {
@@ -326,7 +332,7 @@ const startState: ServerMsg = {
 };
 const paused: ServerMsg = { ServiceStatus: { paused: true, since_ms: 1_700_000_000_000n } };
 const resumed: ServerMsg = { ServiceStatus: { paused: false, since_ms: 0n } };
-const busy: ServerMsg = { MoveRejected: { game_id: "g1", ply_expected: 1, reason: 7 } };
+const busy: ServerMsg = { MoveRejected: { game_id: "g1", ply_expected: 0, reason: 7 } };
 
 function moveFrames(fake: FakeSocket): { game_id: string; ply_expected: number; uci: string }[] {
   return fake.sentMsgs().flatMap((m) => ("Move" in m ? [m.Move] : []));
@@ -445,6 +451,27 @@ describe("useGame: the pending move (v1.4)", () => {
       act(() => h.fake().push(paused));
       act(() => h.fake().push(resumed));
       expect(moveFrames(h.fake())).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("useGame: a refused write (review of PR 4)", () => {
+  it("a move the socket could not write is retried, not stranded", () => {
+    vi.useFakeTimers();
+    try {
+      const h = mountHook();
+      act(() => h.fake().open());
+      act(() => h.fake().push(matched));
+      h.fake().failNextSend = true;
+      act(() => h.get().commands.move("e2e4"));
+      expect(moveFrames(h.fake())).toHaveLength(0);
+      expect(h.get().state.pendingMove?.sent).toBe(false);
+      act(() => {
+        vi.advanceTimersByTime(1100);
+      });
+      expect(moveFrames(h.fake())).toEqual([{ game_id: "g1", ply_expected: 1, uci: "e2e4" }]);
     } finally {
       vi.useRealTimers();
     }
