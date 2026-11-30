@@ -53,6 +53,9 @@ type Match struct {
 	Rated       bool
 	Seats       []game.Seat      // seat_idx → color (0=white,1=black)
 	Players     map[uint8]string // seat_idx → user_id
+	// SeekIDs maps each player's user id to the seek that made this match, so the
+	// transport clears exactly that seek's record and no newer one (#105).
+	SeekIDs map[string]string
 }
 
 // Matchmaker turns a SEEK into a created game. It owns no chess logic (NFR-5): it
@@ -176,6 +179,13 @@ func (m *Matchmaker) Seek(ctx context.Context, s Seeker) (Match, bool, error) {
 	return match, true, nil
 }
 
+// CancelSeek withdraws one unmatched seek from its pool: a replaced seek, or the
+// seek of a connection that closed (#105). Cancelling a seek that is already
+// gone is not an error.
+func (m *Matchmaker) CancelSeek(ctx context.Context, poolID, seekID string) error {
+	return m.pool.Cancel(ctx, poolID, seekID)
+}
+
 // createGame allocates the game, assigns seats/colors, and commits the opening
 // stream atomically (GameCreated + two PlayerJoined at seqs 0,1,2 in one
 // AppendBatch — Q-MM4). seat 0 = white, seat 1 = black; the coin decides which
@@ -228,6 +238,7 @@ func (m *Matchmaker) createGame(ctx context.Context, a, b Seeker) (Match, error)
 		GameID: gameID, StreamID: streamID,
 		StartFEN: StandardStartFEN, TimeControl: a.TimeControl, Rated: a.Rated,
 		Seats: seats, Players: players,
+		SeekIDs: map[string]string{a.UserID: a.SeekID, b.UserID: b.SeekID},
 	}, nil
 }
 

@@ -339,3 +339,30 @@ func TestRedis_ClaimOfExpiredSeekerFails(t *testing.T) {
 		t.Fatalf("claim of an expired seeker: ok=%v err=%v, want false", ok, err)
 	}
 }
+
+// #105: a cancelled seek leaves the real pool and can no longer be claimed, and
+// cancelling twice is harmless.
+func TestRedis_CancelledSeekCannotBeClaimed(t *testing.T) {
+	p := redisPool(t)
+	ctx := context.Background()
+	pool := "it-cancel-" + t.Name()
+	a := intgSeeker("ca", "alice", pool, 1500, 0)
+	b := intgSeeker("cb", "bob", pool, 1500, 0)
+	defer p.Remove(ctx, pool, "ca", "cb")
+
+	if err := p.Enqueue(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Cancel(ctx, pool, "ca"); err != nil {
+		t.Fatalf("cancel: %v", err)
+	}
+	if err := p.Cancel(ctx, pool, "ca"); err != nil {
+		t.Fatalf("second cancel: %v", err)
+	}
+	if err := p.Enqueue(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	if partner, ok, err := p.TryClaim(ctx, b, DefaultWindow, time.Now()); err != nil || ok {
+		t.Fatalf("claimed a cancelled seek: %+v ok=%v err=%v", partner, ok, err)
+	}
+}
