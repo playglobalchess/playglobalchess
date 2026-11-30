@@ -12,6 +12,7 @@ Spec: `docs/specs/Sx-…/…`  ·  IDs: `F-xx` / `X-x` / `ADR-xx`
 - [ ] No rated-play / ratings / anti-cheat change — or it has S6 review
 - [ ] No secrets committed; new surfaces threat-modelled (MASTER §XI) if relevant
 - [ ] Docs updated if behavior changed; new architecture decision → new ADR in `docs/MASTER-PLAN.md`
+- [ ] Finishes a milestone (spec step, gate, issue cluster)? Then `docs/ops/PROJECT-STATUS.md` is updated in this PR
 - [ ] CI green
 
 ## Gates touched (if any)
